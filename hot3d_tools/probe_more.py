@@ -49,10 +49,14 @@ def project(P, K):
     return uv, ins
 
 
-def load(emb_dir, lance_dir, split, K):
+def load(emb_dir, lance_dir, split, K, stride=1):
     import lance
-    X = np.load(f"{emb_dir}/emb_{split}.npy").astype(np.float64)
+    X = np.load(f"{emb_dir}/emb_{split}.npy", mmap_mode="r")
     rows = np.load(f"{emb_dir}/rows_{split}.npy")
+    if stride > 1:                    # stride-1 tables (e.g. DINOv2 dinov2s_all): keep every stride-th row
+        k = np.flatnonzero(rows % stride == 0)
+        X, rows = X[k], rows[k]
+    X = np.asarray(X, np.float64)
     T = targets(lance_dir, split, 110, rows, "z", qa=False)
     ds = lance.dataset(f"{lance_dir}/hot3d_{split}_fov110.lance")
     n_tab = ds.count_rows()
@@ -115,9 +119,12 @@ def main():
     ap.add_argument("emb_dir")
     ap.add_argument("lance_dir")
     ap.add_argument("--fig", default="")
+    ap.add_argument("--stride", type=int, default=1, help="subsample train/val/test rows (rows %% stride == 0)")
+    ap.add_argument("--only-objects", action="store_true", help="object probes only (skip tilt and yes/no)")
+    ap.add_argument("--out", default="", help="json (default <emb_dir>/probe_more.json)")
     a = ap.parse_args()
     K = np.asarray(json.load(open(f"{a.lance_dir}/hot3d_fov110_meta.json"))["K"])
-    S = {sp: load(a.emb_dir, a.lance_dir, sp, K) for sp in ["train", "val", "test"]}
+    S = {sp: load(a.emb_dir, a.lance_dir, sp, K, a.stride) for sp in ["train", "val", "test"]}
     v = S["val"]
     keep = np.flatnonzero(v["rows"] % 3 == 0)
     A = {k: np.concatenate([S["train"][k], v[k][keep]]) for k in S["train"]}
@@ -189,6 +196,11 @@ def main():
               f"(probe better for {r['lopo']['objects_probe_better']}/{r['n_objects']}) | TEST probe {r['test']['probe']:.2f} vs mean "
               f"{r['test']['guess_mean']:.2f}", flush=True)
 
+    if a.only_objects:
+        json.dump(rep, open(a.out or f"{a.emb_dir}/probe_more.json", "w"), indent=1)
+        print("SAVED objects only")
+        return
+
     # 3. head tilt
     M, Mt = A["base"], T["base"]
     fo, lams_ = lopo_reg("up", A["up"], M, ang_err, "deg")
@@ -234,7 +246,7 @@ def main():
         print(f"{name}: yes-rate {avg['pos_rate']:.3f} | LOPO acc {avg['acc']:.3f} vs majority {avg['majority_acc']:.3f}, "
               f"bal.acc {avg['bal_acc']:.3f}, AUC {avg['auc']:.3f} | TEST acc {tres['acc']:.3f} vs majority "
               f"{tres['majority_acc']:.3f}, bal.acc {tres['bal_acc']:.3f}, AUC {tres['auc']:.3f}", flush=True)
-    json.dump(rep, open(f"{a.emb_dir}/probe_more.json", "w"), indent=1)
+    json.dump(rep, open(a.out or f"{a.emb_dir}/probe_more.json", "w"), indent=1)
     if a.fig:
         import matplotlib
         matplotlib.use("Agg")
