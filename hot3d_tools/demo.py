@@ -252,7 +252,7 @@ def main():
                     cv2.circle(pt, (x, y), 9 if m == "true" else 7, (0, 0, 0), 1, cv2.LINE_AA)
                     if m == "true":
                         cv2.putText(pt, lab, (x + 10, y + 5), font, 0.5, COL[m], 2, cv2.LINE_AA)
-            for p_, lab in zip(pans, ["Repeat-last", "TimeWarp-fill", "Decoded DINOv2 forecast",
+            for p_, lab in zip(pans, ["Repeat-last", "TimeWarp-fill", "Decoded forecast",
                                       "True frame (reference only)"]):
                 cv2.rectangle(p_, (0, 0), (PANEL, 24), (0, 0, 0), -1)
                 cv2.putText(p_, lab, (6, 17), font, 0.55, (255, 255, 255), 1, cv2.LINE_AA)

@@ -258,7 +258,7 @@ def figs(a):
                                    max_angle=float(fish.d["max_solid_angle"][s]), fill=last)
             imgs[seg]["real"][g] = dec(r + FS * g)
         info["windows"][seg] = dict(rec=str(D["rec"][r]), anchor_row=int(r), **{k: pk[k] for k in ["err", "median", "n"]})
-    for name, label in [("lewm_head", "LeWM head (z)"), ("dino", "DINOv2 head (CLS+grid)")]:
+    for name, label in [("lewm_head", "LeWM head"), ("dino", "DINOv2 head")]:
         Z = np.load(f"{SRC[name]}/emb_test.npy").astype(np.float32)
         assert len(Z) == D["N"]
         Fc = Forecaster(HEAD_POLICY[name], "head", a.lance_dir, dev=dev)
