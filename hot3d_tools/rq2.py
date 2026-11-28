@@ -172,8 +172,10 @@ def main():
     ap.add_argument("--split", default="val")
     ap.add_argument("--params", default=None, help="rq2_val.json: reuse its thresholds (required for test)")
     ap.add_argument("--json-out", default=None, help="default <emb_dir>/rq2_<split>.json")
+    ap.add_argument("--posthoc-match", action="store_true",
+                    help="POST HOC (not the frozen protocol): match thresholds to the budgets on this split, test included")
     a = ap.parse_args()
-    assert a.split != "test" or a.params, "test needs --params frozen on val"
+    assert a.split != "test" or a.params or a.posthoc_match, "test needs --params frozen on val"
     SPL = a.split
     t0 = time.time()
     D = load_split(a.lance_dir, SPL, 110, extra=["action"])
@@ -181,7 +183,8 @@ def main():
     assert len(Z) == D["N"]
     zscale = float(np.linalg.norm(Z - Z.mean(0), axis=1).mean())
     F = Forecaster(a.policy, a.variant, a.lance_dir)
-    rep = dict(policy=a.policy, variant=a.variant, split=SPL, zscale=zscale, params_from=a.params or "matched on this split",
+    rep = dict(policy=a.policy, variant=a.variant, split=SPL, zscale=zscale,
+               params_from=a.params or ("POST HOC: matched on this split" if a.posthoc_match else "matched on this split"),
                note="feature-space distance is LeWM's own training objective, so it favours LeWM-based fills")
 
     # Part 1

@@ -11,6 +11,8 @@ All features are held on the GPU (1.4 GB for cls_grid fp16).
 
   python hot3d_tools/train_feat.py <feat_dir> <lance_dir> <out_dir> --version cls_grid --variant head
       [--epochs 40 --batch 256 --lr 3e-4 --wd 1e-3 --hidden 384 --depth 6 --mlp-dim 2048 --dropout 0.1]
+      [--exclude-person P0011]   (post-hoc person-generalization check: drop that participant's recordings from the
+                                  train clips, the val-table clips and the feature mean/std; action stats unchanged)
 """
 import argparse
 import json
@@ -32,18 +34,23 @@ FS, T = 3, 4
 BF16 = True
 
 
-def table(lance_dir, split):
+def table(lance_dir, split, exclude=()):
     import lance
-    tab = lance.dataset(f"{lance_dir}/hot3d_{split}_fov110.lance").to_table(columns=["episode_idx", "t_sec", "action"])
+    tab = lance.dataset(f"{lance_dir}/hot3d_{split}_fov110.lance").to_table(
+        columns=["episode_idx", "t_sec", "action", "recording"])
     ep = np.asarray(tab["episode_idx"].to_pylist()).reshape(-1)
+    rec = np.asarray(tab["recording"].to_pylist()).reshape(-1)
     t = np.asarray(tab["t_sec"].to_pylist(), np.float64).reshape(-1)
     act = np.asarray(tab["action"].to_pylist(), np.float32)
     starts = []
     for e in np.unique(ep):
         idx = np.flatnonzero(ep == e)
+        if any(str(rec[idx[0]]).startswith(p) for p in exclude):
+            continue
         ok = valid_starts(t[idx], T * FS)
         starts.append(idx[:len(ok)][ok])
-    return np.concatenate(starts), act
+    keep = ~np.array([any(str(r).startswith(p) for p in exclude) for r in rec]) if exclude else np.ones(len(rec), bool)
+    return np.concatenate(starts), act, keep
 
 
 def main():
@@ -63,6 +70,7 @@ def main():
     ap.add_argument("--depth", type=int, default=6)
     ap.add_argument("--mlp-dim", type=int, default=2048)
     ap.add_argument("--dropout", type=float, default=0.1)
+    ap.add_argument("--exclude-person", nargs="*", default=[], help="participant ids to leave out (post-hoc check)")
     a = ap.parse_args()
     from utils import Hot3dActionTransform
     dev = "cuda"
@@ -76,10 +84,11 @@ def main():
         rows = np.load(f"{a.feat_dir}/rows_{split}.npy")
         F = np.load(f"{a.feat_dir}/emb_{split}.npy", mmap_mode="r")[:, :Dm]
         assert (rows == np.arange(len(rows))).all(), "need stride-1 features"
-        starts, act = table(a.lance_dir, split)
-        data[split] = dict(F=torch.from_numpy(np.ascontiguousarray(F)).to(dev), starts=starts, act_raw=act)
-        print(f"{split}: {len(rows)} frames, {len(starts)} clips", flush=True)
-    Ftr = data["train"]["F"].float()
+        starts, act, keep = table(a.lance_dir, split, tuple(a.exclude_person))
+        data[split] = dict(F=torch.from_numpy(np.ascontiguousarray(F)).to(dev), starts=starts, act_raw=act, keep=keep)
+        print(f"{split}: {len(rows)} frames ({keep.sum()} kept), {len(starts)} clips"
+              + (f" (excluded {a.exclude_person})" if a.exclude_person else ""), flush=True)
+    Ftr = data["train"]["F"][torch.from_numpy(data["train"]["keep"]).to(dev)].float()
     mu, sd = Ftr.mean(0), Ftr.std(0) + 1e-6
     del Ftr
     am, asd = action_norm(a.lance_dir)
