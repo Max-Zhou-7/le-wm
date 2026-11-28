@@ -18,6 +18,8 @@ Simulated capture: real frames every 8th 10 fps step, continuously (2 warm-up cy
   damped Kalman : constant-velocity filter on GT wrists (world), observed only at real frames in the last 1 s
                   (10 steps, as gap_eval), (q, r, phi) = the frozen val choice for g8, extrapolated j steps.
   true          : GT wrists (green). All markers are projected with the pinhole K of the stored frames.
+  decoded forecast panel (3rd): the shown DINOv2 latent (real frame at real steps, the head+hands forecast at
+                  dropped steps) through the DINOv2 frame decoder (decoder.py, train split only). Visualization only.
 Frames are rotated 90 deg clockwise for display only.
 """
 import argparse
@@ -121,7 +123,8 @@ def simulate(D, Z, P, Fc, kp, s0, n_steps):
         with np.errstate(all="ignore"):
             err[m] = np.nanmean(e, 1)
     sl = slice(W, None)
-    return dict(rows=rows[sl], real=real[sl], last=last_real[sl], j=j_since[sl], gt=gt[sl], gok=gok[sl],
+    zs = np.stack([zcur[st] for st in steps[sl]])
+    return dict(z=zs, rows=rows[sl], real=real[sl], last=last_real[sl], j=j_since[sl], gt=gt[sl], gok=gok[sl],
                 wr={m: v[sl] for m, v in wr.items()}, err={m: v[sl] for m, v in err.items()})
 
 
@@ -150,7 +153,9 @@ def main():
     from fisheye import FisheyeRecording
     from lewm_forecast import Forecaster
     from timewarp import Warper
+    from decoder import decode, load_decoder
     os.makedirs(a.out_dir, exist_ok=True)
+    decm = load_decoder("dino", "cpu")
 
     picks = pick_windows()
     print(json.dumps(picks, indent=1), flush=True)
@@ -188,7 +193,8 @@ def main():
                  f"{pk['err']:.1f} cm = closest to the segment median {pk['median']:.1f} cm (n={pk['n']})")
 
         # static error plot + timeline strip (matplotlib), cursor drawn per frame
-        W_img = 3 * PANEL + 4 * 10
+        W_img = 4 * PANEL + 5 * 10
+        dimg = decode(decm, sim["z"], "cpu")                        # decoded latent per display step
         fig, (ax0, ax1) = plt.subplots(2, 1, figsize=(W_img / 100, 2.6), dpi=100,
                                        gridspec_kw=dict(height_ratios=[1, 4]), sharex=True)
         tt = np.arange(len(rows)) / 10.0
@@ -227,11 +233,11 @@ def main():
                             valid_radius=fish.d["valid_radius"][s], max_angle=float(fish.d["max_solid_angle"][s]),
                             fill=rep)
             pans = []
-            for im in (rep, tw, true):
+            for im in (rep, tw, dimg[i], true):
                 im = cv2.resize(im, (PANEL, PANEL), interpolation=cv2.INTER_CUBIC)
                 pans.append(np.ascontiguousarray(np.rot90(im, k=-1)))   # 90 deg clockwise, display only
             # markers on the true frame (coordinates rotated the same way: (u, v) -> (S-1-v, u))
-            pt = pans[2]
+            pt = pans[3]
             marks = [("kalman", sim["wr"]["kalman"][i]), ("repeat", sim["wr"]["repeat"][i]),
                      ("forecast", sim["wr"]["forecast"][i]), ("true", np.where(sim["gok"][i][:, None], sim["gt"][i], np.nan))]
             for m, p in marks:
@@ -246,10 +252,14 @@ def main():
                     cv2.circle(pt, (x, y), 9 if m == "true" else 7, (0, 0, 0), 1, cv2.LINE_AA)
                     if m == "true":
                         cv2.putText(pt, lab, (x + 10, y + 5), font, 0.5, COL[m], 2, cv2.LINE_AA)
-            for p_, lab in zip(pans, ["Repeat-last", "TimeWarp-fill", "True frame (reference only)"]):
+            for p_, lab in zip(pans, ["Repeat-last", "TimeWarp-fill", "Decoded DINOv2 forecast",
+                                      "True frame (reference only)"]):
                 cv2.rectangle(p_, (0, 0), (PANEL, 24), (0, 0, 0), -1)
                 cv2.putText(p_, lab, (6, 17), font, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
                 if j == 0:
+                    if p_ is pans[2]:
+                        cv2.putText(p_, "decoded real", (PANEL - 120, 17), font, 0.55, (90, 255, 90), 2, cv2.LINE_AA)
+                        continue
                     cv2.putText(p_, "REAL", (PANEL - 60, 17), font, 0.55, (90, 255, 90), 2, cv2.LINE_AA)
                 else:
                     cv2.putText(p_, f"DROPPED +{100 * j} ms", (PANEL - 190, 17), font, 0.55, (255, 120, 120), 2,
