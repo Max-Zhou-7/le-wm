@@ -66,7 +66,7 @@ class Decoder(nn.Module):
 
 
 def load_decoder(name, dev="cpu"):
-    ck = torch.load(f"{CKPT}/decoder_{name}/decoder.pt", map_location="cpu")
+    ck = torch.load(f"{os.environ.get('DECODER_CKPT', CKPT)}/decoder_{name}/decoder.pt", map_location="cpu")
     m = Decoder(ck["dim"], ck["mu"], ck["sd"])
     m.load_state_dict({k: v.float() for k, v in ck["state"].items()})
     return m.to(dev).eval()
