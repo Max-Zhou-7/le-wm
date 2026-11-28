@@ -276,7 +276,7 @@ def main():
             frame = np.concatenate([head, body, leg, st], 0)
             frames.append(frame[: frame.shape[0] // 2 * 2, : frame.shape[1] // 2 * 2])
         mp4 = f"{a.out_dir}/demo_{seg}.mp4"
-        imageio.mimwrite(mp4, frames, fps=10, codec="libx264", quality=8, macro_block_size=1, pixelformat="yuv420p")
+        imageio.mimwrite(mp4, frames, fps=10, codec="libx264", quality=6, macro_block_size=1, pixelformat="yuv420p")
         cv2.imwrite(f"{a.out_dir}/demo_{seg}_still.png", cv2.cvtColor(frames[int(np.flatnonzero(sel)[4])], cv2.COLOR_RGB2BGR))
         # GIF for slides: the selected window +- 2 cycles, half size
         k0 = int(np.flatnonzero(sel)[0])
