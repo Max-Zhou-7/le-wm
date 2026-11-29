@@ -26,7 +26,8 @@ Metrics per window (samples saved, nothing averaged here):
 
 Usage (GPU):
   python hot3d_tools/v4_eval.py probe <feat_dir> <lance_dir> <out.npz>                 (DINOv2 probe; CPU ok)
-  python hot3d_tools/v4_eval.py dino <lance_dir> <fisheye_dir> <out.npz> --models v4_dino_all_s3072 ...
+  python hot3d_tools/v4_eval.py tw <lance_dir> <fisheye_dir> <tw_dir> --index <i>     (CPU, one val recording)
+  python hot3d_tools/v4_eval.py dino <lance_dir> <tw_dir> <out.npz> --probe .. --decoder .. --models v4_dino_all_s3072 ...
 """
 import argparse
 import json
@@ -280,7 +281,7 @@ def run_dino(a):
     assert np.median(rel) < 0.05
     # method features [n, G, D]
     feat = {"repeat": np.repeat(Zr[:, None], len(GAPS), 1)}
-    tw, twf, pix = timewarp(D, R, a.fisheye_dir)
+    tw, twf, pix = load_tw(a.tw_dir, R, D)
     for m, imgs in (("tw", tw), ("tw_fill", twf)):
         feat[m] = feats_small(imgs.reshape(-1, 224, 224, 3)).reshape(len(R), len(GAPS), -1)
     del tw, twf
@@ -313,6 +314,30 @@ def run_dino(a):
     print("V4 EVAL OK")
 
 
+def run_tw(a):
+    """CPU: TimeWarp images + pixel errors for the val windows of ONE recording -> <out_dir>/tw_<rec>.npz"""
+    D = load_data(a.lance_dir)
+    R = val_anchors(D)
+    recs = sorted(set(D["rec"][R].tolist()))
+    rec = recs[a.index] if a.rec == "" else a.rec
+    Rr = R[D["rec"][R] == rec]
+    tw, twf, pix = timewarp(D, Rr, a.fisheye_dir)
+    os.makedirs(a.out_dir, exist_ok=True)
+    np.savez(f"{a.out_dir}/tw_{rec}.tmp.npz", R=Rr, tw=tw, tw_fill=twf, **{f"pix_{k}": v for k, v in pix.items()})
+    os.replace(f"{a.out_dir}/tw_{rec}.tmp.npz", f"{a.out_dir}/tw_{rec}.npz")
+    print(f"TW OK {rec}: {len(Rr)} windows")
+
+
+def load_tw(tw_dir, R, D):
+    recs = sorted(set(D["rec"][R].tolist()))
+    parts = [np.load(f"{tw_dir}/tw_{r}.npz") for r in recs]
+    Rc = np.concatenate([p["R"] for p in parts])
+    pos = {r: i for i, r in enumerate(Rc)}
+    idx = np.array([pos[r] for r in R])
+    cat = lambda k: np.concatenate([p[k] for p in parts])[idx]
+    return cat("tw"), cat("tw_fill"), {m: cat(f"pix_{m}") for m in ("repeat", "tw", "tw_fill")}
+
+
 def run_probe(a):
     D = load_data(a.lance_dir)
     Fs = [np.load(f"{a.feat_dir}/emb_{s}.npy", mmap_mode="r") for s in ("train", "val")]
@@ -330,14 +355,18 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("probe")
     p.add_argument("feat_dir"); p.add_argument("lance_dir"); p.add_argument("out")
+    t = sp.add_parser("tw")
+    t.add_argument("lance_dir"); t.add_argument("fisheye_dir"); t.add_argument("out_dir")
+    t.add_argument("--index", type=int, default=0, help="recording index (sorted val recordings)")
+    t.add_argument("--rec", default="")
     d = sp.add_parser("dino")
-    d.add_argument("lance_dir"); d.add_argument("fisheye_dir"); d.add_argument("out")
+    d.add_argument("lance_dir"); d.add_argument("tw_dir"); d.add_argument("out")
     d.add_argument("--models", nargs="+", required=True)
     d.add_argument("--feat-dir", default="/scratch/zhou.zilu/hot3d/emb/dinov2s_all")
     d.add_argument("--probe", required=True)
     d.add_argument("--decoder", required=True, help="folder decoder_<name> with decoder.pt")
     a = ap.parse_args()
-    {"probe": run_probe, "dino": run_dino}[a.cmd](a)
+    {"probe": run_probe, "dino": run_dino, "tw": run_tw}[a.cmd](a)
 
 
 if __name__ == "__main__":
