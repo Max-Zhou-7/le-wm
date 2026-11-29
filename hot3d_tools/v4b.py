@@ -377,6 +377,47 @@ def load_dw(dw_dir, R, D):
     return cat("dw_fill"), cat("cov"), cat("depth")
 
 
+def run_fig(a):
+    """check figure: val target frames with the hand mask (red) and, if dw_dir is given, DepthWarp-fill + the newly
+    visible area (cyan) at 800 ms. Rotated 90 deg cw for display only."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    D = load_data(a.lance_dir)
+    Gm = dict(np.load(a.geom))
+    R = Gm["R"]
+    H = hand_masks(Gm)
+    j = GAPS.index(8)
+    pick = np.linspace(0, len(R) - 1, 8).astype(int)
+    has_dw = bool(a.dw_dir)
+    if has_dw:
+        dwf, cov, dep = load_dw(a.dw_dir, R[pick], D)
+    rows = 4 if has_dw else 1
+    fig, axs = plt.subplots(rows, len(pick), figsize=(2.2 * len(pick), 2.3 * rows), squeeze=False)
+    rot = lambda x: np.rot90(x, -1)
+    last = frames(D, R[pick]); tgt = frames(D, R[pick] + FS * 8)
+    for c, i in enumerate(pick):
+        im = tgt[c].astype(float) / 255
+        ov = im.copy(); ov[H[i, j]] = 0.5 * ov[H[i, j]] + 0.5 * np.array([1, 0, 0])
+        axs[0, c].imshow(rot(ov)); axs[0, c].set_title(f"target 800 ms\nhand {H[i, j].mean():.3f}", fontsize=7)
+        if has_dw:
+            axs[1, c].imshow(rot(last[c])); axs[1, c].set_title("last real", fontsize=7)
+            d = dwf[c, j].astype(float) / 255
+            unc = (cov[c, j] < 128) & ~corner_mask()
+            d2 = d.copy(); d2[unc] = 0.5 * d2[unc] + 0.5 * np.array([0, 1, 1])
+            axs[2, c].imshow(rot(d2)); axs[2, c].set_title(f"DepthWarp-fill\nnew {unc.mean():.2f}", fontsize=7)
+            axs[3, c].imshow(rot(dep[c].astype(float)), cmap="magma"); axs[3, c].set_title(
+                f"depth (m) med {np.median(dep[c]):.2f}", fontsize=7)
+    for ax in axs.flat:
+        ax.axis("off")
+    fig.suptitle("v4b check (val P0001, 800 ms): red = hand boxes mapped to the pinhole view; cyan = newly visible "
+                 "(DepthWarp could not cover); rotated 90 deg cw for display", fontsize=8)
+    fig.tight_layout()
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    fig.savefig(a.out, dpi=110)
+    print("FIG OK", a.out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -386,8 +427,10 @@ def main():
     p.add_argument("feat_dir"); p.add_argument("lance_dir"); p.add_argument("out")
     p = sp.add_parser("depthwarp")
     p.add_argument("lance_dir"); p.add_argument("out_dir"); p.add_argument("--smoke", type=int, default=0)
+    p = sp.add_parser("fig")
+    p.add_argument("lance_dir"); p.add_argument("geom"); p.add_argument("out"); p.add_argument("--dw-dir", default="")
     a = ap.parse_args()
-    {"geom": run_geom, "rotprobe": run_rotprobe, "depthwarp": run_depthwarp}[a.cmd](a)
+    {"geom": run_geom, "rotprobe": run_rotprobe, "depthwarp": run_depthwarp, "fig": run_fig}[a.cmd](a)
 
 
 if __name__ == "__main__":
