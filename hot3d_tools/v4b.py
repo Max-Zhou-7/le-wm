@@ -121,7 +121,10 @@ def run_geom(a):
             for row in csv.DictReader(fh):
                 if row["stream_id"] != "214-1":
                     continue
-                b = [float(row[k]) for k in ("x_min[pixel]", "x_max[pixel]", "y_min[pixel]", "y_max[pixel]")]
+                v = [row[k] for k in ("x_min[pixel]", "x_max[pixel]", "y_min[pixel]", "y_max[pixel]")]
+                if any(x.strip() == "" for x in v):          # hand not visible in this frame: empty box
+                    continue
+                b = [float(x) for x in v]
                 if all(np.isfinite(b)):
                     boxes.setdefault(int(row["timestamp[ns]"]), []).append(b)
         ts_set = set(boxes)
