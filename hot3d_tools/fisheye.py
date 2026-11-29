@@ -122,9 +122,35 @@ def save(a):
               f"{np.round(errs, 2).tolist()} /255", flush=True)
 
 
+def subset(a):
+    """Keep the JPEGs of rows i with i % every == offset only (all calibration arrays stay complete, same format;
+    other rows decode to nothing and fail). v4 eval anchors: every 15 rows starting at row 27 -> offset 12."""
+    import os
+    for path in a.files:
+        z = np.load(path)
+        d = {k: z[k] for k in z.files}
+        o, J = d["offsets"], d["jpeg"]
+        T = len(d["timestamps_ns"])
+        keep = (np.arange(T) % a.every) == a.offset
+        blobs = [J[o[i]:o[i + 1]] if keep[i] else J[:0] for i in range(T)]
+        d["jpeg"] = np.concatenate(blobs)
+        d["offsets"] = np.concatenate([[0], np.cumsum([len(b) for b in blobs])]).astype(np.int64)
+        d["kept_every"], d["kept_offset"] = np.int32(a.every), np.int32(a.offset)
+        out = f"{a.out_dir}/{os.path.basename(path)}"
+        np.savez(out + ".tmp.npz", **d)
+        os.replace(out + ".tmp.npz", out)
+        f = FisheyeRecording(out)
+        i = int(np.flatnonzero(keep)[len(np.flatnonzero(keep)) // 2])
+        assert (f.image(i) == FisheyeRecording(path).image(i)).all()
+        print(f"{out}: {keep.sum()}/{T} rows, {os.path.getsize(out) / 1e6:.1f} MB", flush=True)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
+    q = sub.add_parser("subset")
+    q.add_argument("out_dir"); q.add_argument("files", nargs="+")
+    q.add_argument("--every", type=int, default=15); q.add_argument("--offset", type=int, default=12)
     s = sub.add_parser("save")
     s.add_argument("seq")
     s.add_argument("assets")
@@ -133,4 +159,4 @@ if __name__ == "__main__":
     s.add_argument("--quality", type=int, default=90)
     s.add_argument("--check", default="")
     a = ap.parse_args()
-    save(a)
+    save(a) if a.cmd == "save" else subset(a)
