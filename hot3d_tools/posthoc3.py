@@ -214,7 +214,7 @@ def report(a):
         ax.errorbar(x + off, m, yerr=[m - lo, hi - m], fmt="o" + ls, color=c, label=lab, capsize=3, lw=1.6, ms=4)
 
     fig, axs = plt.subplots(1, 2, figsize=(13, 4.6))
-    cols = dict(oracle="0.6", B0_repeat="tab:red", M_lewm_head_hands="tab:blue")
+    cols = dict(oracle="k", B0_repeat="tab:red", M_lewm_head_hands="tab:blue")
     nc = {"0.5": "#7fb2e5", "1": "#3d7fc4", "2": "#173f73"}
     for lab, m in rows:
         c = cols.get(m) or nc[m.split("noise")[1]]
@@ -234,9 +234,9 @@ def report(a):
 
     fig, axs = plt.subplots(2, 2, figsize=(13, 8.5))
     vc = {VNAME["none"]: "tab:gray", VNAME["head"]: "tab:orange", VNAME["head_hands"]: "tab:blue"}
-    for r_, (fam, lab) in enumerate([("dino", "DINOv2 predictor"), ("lewm", "LeWM (own encoder; wrist probe ~ mean level)")]):
+    for r_, (fam, lab) in enumerate([("dino", "DINOv2 predictor"), ("lewm", "LeWM (probe ~ mean level)")]):
         M = S["motion"][fam]
-        band(axs[r_, 0], M["abs"]["oracle floor"], "oracle floor", "0.6")
+        band(axs[r_, 0], M["abs"]["oracle floor"], "oracle floor", "k", "--")
         band(axs[r_, 0], M["abs"]["repeat-last"], "repeat-last", "tab:red")
         for i, v in enumerate(VARS):
             band(axs[r_, 0], M["abs"][VNAME[v]], f"forecast, {VNAME[v]}", vc[VNAME[v]], off=(i - 1) * 0.06)
