@@ -19,15 +19,17 @@ from actions_v2 import DIM, FLAG0, PART_DIMS, PARTS, VARIANTS
 VAL_PERSON = "P0001"
 TEST_PEOPLE = ("P0003", "P0010")
 TABLES = ("train", "val")
+TABLES_NOGT = ("train", "val", "nogt")   # v4b: + the 62 no-GT recordings (P0004 P0005 P0008 P0016 P0020) -> train
 FOV = 110
 
 
-def load_cat(lance_dir, columns):
-    """Concatenate columns of the old train + val tables. Returns dict of numpy arrays + 'table' + 'table_row'."""
+def load_cat(lance_dir, columns, tables=TABLES):
+    """Concatenate columns of the old train + val (+ nogt) tables. Returns dict of numpy arrays + 'table' +
+    'table_row'. nogt rows come LAST, so the train/val cat-row indices are the same with or without them."""
     import lance
     out = {c: [] for c in columns}
     tab_id, tab_row = [], []
-    for k, s in enumerate(TABLES):
+    for k, s in enumerate(tables):
         t = lance.dataset(f"{lance_dir}/hot3d_{s}_fov{FOV}.lance").to_table(columns=columns)
         n = t.num_rows
         for c in columns:

@@ -23,15 +23,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from actions_v2 import DIM  # noqa: E402
 from featwm import VERSIONS, FeatWM  # noqa: E402
-from v4 import ActionTransformV2, action2_norm, episodes, load_cat, split_masks  # noqa: E402
+from v4 import TABLES, TABLES_NOGT, ActionTransformV2, action2_norm, episodes, load_cat, person_of, split_masks  # noqa: E402
 from windows import valid_starts  # noqa: E402
 
 FS, T = 3, 4
 
 
-def load_feats(feat_dir, Dm):
+def load_feats(feat_dir, Dm, tables=TABLES):
     Fs = []
-    for s in ("train", "val"):
+    for s in tables:
         rows = np.load(f"{feat_dir}/rows_{s}.npy")
         assert (rows == np.arange(len(rows))).all(), "need stride-1 features"
         Fs.append(np.load(f"{feat_dir}/emb_{s}.npy", mmap_mode="r")[:, :Dm])
@@ -64,17 +64,20 @@ def main():
     ap.add_argument("--depth", type=int, default=6)
     ap.add_argument("--mlp-dim", type=int, default=2048)
     ap.add_argument("--dropout", type=float, default=0.3)
+    ap.add_argument("--nogt", action="store_true", help="v4b: + the no-GT recordings (5 people; wrist/finger "
+                    "parts are already invalid there: flag 0, value 0) in TRAIN -> 11 people")
     a = ap.parse_args()
+    tables = TABLES_NOGT if a.nogt else TABLES
     dev = "cuda"
     bf16 = torch.cuda.is_bf16_supported()
     print("GPU", torch.cuda.get_device_name(0), "bf16" if bf16 else "fp32", flush=True)
     torch.manual_seed(a.seed)
     Dm = VERSIONS[a.version]
-    D = load_cat(a.lance_dir, ["episode_idx", "t_sec", "action2", "recording"])
+    D = load_cat(a.lance_dir, ["episode_idx", "t_sec", "action2", "recording"], tables)
     D["t_sec"] = D["t_sec"].astype(np.float64).reshape(-1)
     act = D["action2"].astype(np.float32).reshape(-1, DIM)
     trm, vam = split_masks(D["recording"])
-    F = load_feats(a.feat_dir, Dm)
+    F = load_feats(a.feat_dir, Dm, tables)
     assert len(F) == len(act), (len(F), len(act))
     Ft = torch.from_numpy(np.ascontiguousarray(F)).to(dev)
     tri = torch.from_numpy(np.flatnonzero(trm)).to(dev)
@@ -86,13 +89,13 @@ def main():
     tf = ActionTransformV2(am, asd, a.variant)
     A = tf(torch.from_numpy(act)).to(dev)
     st_tr, st_va = clip_starts(D, trm), clip_starts(D, vam)
-    print(f"v4 split: train {trm.sum()} rows / {len(st_tr)} clips (6 people), val {vam.sum()} rows / {len(st_va)} clips "
+    print(f"v4 split: train {trm.sum()} rows / {len(st_tr)} clips ({len(set(person_of(D['recording'][trm])))} people), val {vam.sum()} rows / {len(st_va)} clips "
           f"(P0001); variant {a.variant}", flush=True)
     model = FeatWM(version=a.version, act_dim=FS * DIM, hidden=a.hidden, depth=a.depth, mlp_dim=a.mlp_dim,
                    dropout=a.dropout).to(dev)
     model.mu.copy_(mu); model.sd.copy_(sd)
     os.makedirs(a.out_dir, exist_ok=True)      # action normalizer + variant: needed to roll the model out
-    json.dump(dict(variant=a.variant, action_mean=am.tolist(), action_std=asd.tolist(), seed=a.seed),
+    json.dump(dict(variant=a.variant, action_mean=am.tolist(), action_std=asd.tolist(), seed=a.seed, tables=list(tables)),
               open(f"{a.out_dir}/v4.json", "w"), indent=1)
     rng = np.random.default_rng(a.seed)
     perm = rng.permutation(len(st_tr))

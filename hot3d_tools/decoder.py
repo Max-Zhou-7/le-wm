@@ -101,16 +101,18 @@ def train(a):
     data = {}
     if a.v4:
         # experiment v4: person split over the old train + val tables (v4.py): train = 6 people at stride 3,
-        # val = VAL_PERSON at stride 6 (same strides and rule as the v3 decoders)
+        # val = VAL_PERSON at stride 6 (same strides and rule as the v3 decoders).
+        # --nogt (v4b): the 62 no-GT recordings (5 more people) join TRAIN at stride 3; they never hold P0001.
         import lance
         from v4 import person_of, VAL_PERSON
         parts = {"train": ([], []), "val": ([], [])}
-        for tab in ("train", "val"):
+        for tab in ("train", "val") + (("nogt",) if a.nogt else ()):
             E = np.load(f"{src}/emb_{tab}.npy", mmap_mode="r")
             rows_e = np.load(f"{src}/rows_{tab}.npy")
             rec = np.asarray(lance.dataset(f"{a.lance_dir}/hot3d_{tab}_fov110.lance").to_table(
                 columns=["recording"])["recording"].to_pylist())
             isval = person_of(rec[rows_e]) == VAL_PERSON
+            assert tab != "nogt" or not isval.any()
             for split, stride, m in [("train", 3, ~isval), ("val", 6, isval)]:
                 pos = np.flatnonzero(m & (rows_e % stride == 0))
                 if a.max_train:
@@ -322,6 +324,7 @@ def main():
     t = sp.add_parser("train")
     t.add_argument("name", choices=list(SRC)); t.add_argument("lance_dir")
     t.add_argument("--v4", action="store_true", help="experiment v4 person split (train 6 people, val P0001)")
+    t.add_argument("--nogt", action="store_true", help="v4b: add the no-GT recordings (5 people) to train")
     t.add_argument("--src", default="", help="embedding dir (default: SRC[name])")
     t.add_argument("--out-name", default="", help="checkpoint folder decoder_<out-name> (default: name)")
     t.add_argument("--epochs", type=int, default=40); t.add_argument("--patience", type=int, default=4)
