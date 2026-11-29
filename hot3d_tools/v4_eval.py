@@ -64,7 +64,8 @@ def load_data(lance_dir):
     D = dict(N=N, table=C["table"], table_row=C["table_row"],
              ep=C["table"] * 10_000 + C["episode_idx"].reshape(-1), step=C["step_idx"].reshape(-1),
              t=C["t_sec"].astype(np.float64).reshape(-1), rec=C["recording"].reshape(-1),
-             Rwc=Rwd @ Rdc, hv=C["head_valid"].reshape(-1) > 0.5, action2=C["action2"].astype(np.float32))
+             Rwc=Rwd @ Rdc, twc=twd + np.einsum("nij,nj->ni", Rwd, tdc),
+             hv=C["head_valid"].reshape(-1) > 0.5, action2=C["action2"].astype(np.float32))
     D["ds"] = [lance.dataset(f"{lance_dir}/hot3d_{s}_fov110.lance") for s in ("train", "val")]
     D["train_mask"], D["val_mask"] = split_masks(D["rec"])
     return D
