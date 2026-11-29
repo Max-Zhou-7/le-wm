@@ -250,6 +250,9 @@ def run_dino(a):
     dev = "cuda"
     D = load_data(a.lance_dir)
     R = val_anchors(D)
+    if a.smoke:      # smoke test: first N windows of the first (sorted) val recording
+        first = sorted(set(D["rec"][R].tolist()))[0]
+        R = R[D["rec"][R] == first][:a.smoke]
     print(f"val person {VAL_PERSON}: {len(R)} windows, {len(np.unique(D['rec'][R]))} recordings", flush=True)
     Fs = [np.load(f"{a.feat_dir}/emb_{s}.npy", mmap_mode="r") for s in ("train", "val")]
     def Z(rows):
@@ -365,6 +368,7 @@ def main():
     d.add_argument("--feat-dir", default="/scratch/zhou.zilu/hot3d/emb/dinov2s_all")
     d.add_argument("--probe", required=True)
     d.add_argument("--decoder", required=True, help="folder decoder_<name> with decoder.pt")
+    d.add_argument("--smoke", type=int, default=0, help="smoke test: N windows of one recording")
     a = ap.parse_args()
     {"probe": run_probe, "dino": run_dino, "tw": run_tw}[a.cmd](a)
 
