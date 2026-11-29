@@ -97,9 +97,32 @@ def train(a):
     dev = "cuda"
     torch.manual_seed(0)
     np.random.seed(0)
-    src = SRC[a.name]
+    src = a.src or SRC[a.name]
     data = {}
-    for split, stride in [("train", 3), ("val", 6)]:
+    if a.v4:
+        # experiment v4: person split over the old train + val tables (v4.py): train = 6 people at stride 3,
+        # val = VAL_PERSON at stride 6 (same strides and rule as the v3 decoders)
+        import lance
+        from v4 import person_of, VAL_PERSON
+        parts = {"train": ([], []), "val": ([], [])}
+        for tab in ("train", "val"):
+            E = np.load(f"{src}/emb_{tab}.npy", mmap_mode="r")
+            rows_e = np.load(f"{src}/rows_{tab}.npy")
+            rec = np.asarray(lance.dataset(f"{a.lance_dir}/hot3d_{tab}_fov110.lance").to_table(
+                columns=["recording"])["recording"].to_pylist())
+            isval = person_of(rec[rows_e]) == VAL_PERSON
+            for split, stride, m in [("train", 3, ~isval), ("val", 6, isval)]:
+                pos = np.flatnonzero(m & (rows_e % stride == 0))
+                if a.max_train:
+                    n = a.max_train if split == "train" else a.max_train // 4
+                    pos = pos[np.linspace(0, len(pos) - 1, min(n, len(pos))).astype(int)]
+                if len(pos):
+                    parts[split][0].append(torch.from_numpy(np.asarray(E[pos], np.float32)))
+                    parts[split][1].extend(read_blobs(f"{a.lance_dir}/hot3d_{tab}_fov110.lance", rows_e[pos]))
+        for split, (Zs, B) in parts.items():
+            data[split] = (torch.cat(Zs), B)
+            print(f"v4 {split}: {len(B)} frames, dim {data[split][0].shape[1]} ({time.time() - t0:.0f}s)", flush=True)
+    for split, stride in ([] if a.v4 else [("train", 3), ("val", 6)]):
         E = np.load(f"{src}/emb_{split}.npy", mmap_mode="r")
         rows_e = np.load(f"{src}/rows_{split}.npy")
         pos = np.flatnonzero(rows_e % stride == 0)
@@ -144,7 +167,7 @@ def train(a):
         dec.train()
         return s / len(Z)
 
-    out = f"{CKPT}/decoder_{a.name}"
+    out = f"{CKPT}/decoder_{a.out_name or a.name}"
     os.makedirs(out, exist_ok=True)
     hist, best, bad = [], 1e9, 0
     for ep in range(a.epochs):
@@ -184,7 +207,7 @@ def train(a):
         if hrs * (ep + 2) / (ep + 1) > a.max_hours:
             print(f"time limit: stop after epoch {ep + 1} ({hrs:.2f} h)", flush=True)
             break
-    fig_train(a.name, hist, data["val"], out)
+    fig_train(a.out_name or a.name, hist, data["val"], out)
     print("TRAIN OK")
 
 
@@ -298,6 +321,9 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     t = sp.add_parser("train")
     t.add_argument("name", choices=list(SRC)); t.add_argument("lance_dir")
+    t.add_argument("--v4", action="store_true", help="experiment v4 person split (train 6 people, val P0001)")
+    t.add_argument("--src", default="", help="embedding dir (default: SRC[name])")
+    t.add_argument("--out-name", default="", help="checkpoint folder decoder_<out-name> (default: name)")
     t.add_argument("--epochs", type=int, default=40); t.add_argument("--patience", type=int, default=4)
     t.add_argument("--batch", type=int, default=128); t.add_argument("--lr", type=float, default=1e-3)
     t.add_argument("--max-hours", type=float, default=3.5)
