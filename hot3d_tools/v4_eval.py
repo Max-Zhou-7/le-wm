@@ -145,7 +145,7 @@ def dino_feats_model(name="facebook/dinov2-small", dev="cuda"):
         for b in range(0, len(imgs_u8), batch):
             x = torch.as_tensor(imgs_u8[b:b + batch]).to(dev).permute(0, 3, 1, 2).float() / 255
             x = (x - MEAN.to(dev)) / STD.to(dev)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=str(dev).startswith("cuda")):
                 out.append(feats(m, x).float().cpu())
         return torch.cat(out).numpy()
     return f
@@ -234,12 +234,13 @@ class DecScorer:
 
     @torch.no_grad()
     def embed(self, Z, batch=256):
+        dev = self.dev
         out = []
         for b in range(0, len(Z), batch):
             z = torch.from_numpy(np.asarray(Z[b:b + batch], np.float32)).to(self.dev)
             y = (self.dec(z) * 255).round() / 255                    # decoded image as stored uint8 levels
             x = (y - MEAN.to(self.dev)) / STD.to(self.dev)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=str(dev).startswith("cuda")):
                 out.append(self.feats(self.base, x).float().cpu())
         return torch.cat(out).numpy()
 
@@ -247,7 +248,7 @@ class DecScorer:
 # ---------------------------------------------------------------- main: DINOv2 track
 def run_dino(a):
     t0 = time.time()
-    dev = "cuda"
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
     D = load_data(a.lance_dir)
     R = val_anchors(D)
     if a.smoke:      # smoke test: first N windows of the first (sorted) val recording
