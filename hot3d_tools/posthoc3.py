@@ -162,7 +162,7 @@ def report(a):
         S["motion"][fam] = dict(abs=res, d_rep=dres, pair=pres)
 
     # (3) seeds
-    seed_files = {sd: f"{a.out_dir}/seed{sd}_samples.npz" for sd in SEEDS}
+    seed_files = {sd: f"{a.out_dir}/seeds/seed{sd}_samples.npz" for sd in SEEDS}
     have = {sd: np.load(p) for sd, p in seed_files.items() if os.path.exists(p)}
     S["seeds"] = {}
     if have:
