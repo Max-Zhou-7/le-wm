@@ -34,7 +34,7 @@ ln -sfn $CK/$NAME/weights_epoch_$EP.pt $EV/weights_epoch_$EP.pt
 cp $CK/$NAME/config.json $EV/config.json
 python - <<EOF
 import json
-v = json.load(open("$CK/v4b11_dino_head_s3072/v4.json"))
+v = json.load(open("$HOME/lewm_checkpoints/v4b11/v4b11_dino_head_s3072/v4.json"))
 v["variant"] = "$V"; v["model"] = "LeWM end to end (train.py data=hot3d_v4), epoch $EP"; v["seed"] = $S
 json.dump(v, open("$EV/v4.json", "w"), indent=1)
 EOF
@@ -47,4 +47,13 @@ DEC=$CK/decoder_$NAME
 mkdir -p $O/lewm
 python hot3d_tools/v4b_eval.py $L /scratch/$USER/hot3d/v4_tw $O/dwf $O/geom.npz "" $O/lewm/samples_val_$NAME${SMOKE:+_smoke}.npz \
   --probe "" --encoder lewm:$EV --feat-dir $E --decoder $DEC --region-dw $O/dw --models $EV $SM_EV
+# home backup as soon as this run is done (BACKUP=0 to skip): weights every 5th epoch + 40, config, v4.json, decoder, samples
+if [ "${BACKUP:-1}" = 1 ] && [ "${SMOKE:-0}" != 1 ]; then
+  H=~/lewm_checkpoints/v4b11_lewm/$NAME; mkdir -p $H ~/hot3d_results/v4b/lewm
+  for e in 5 10 15 20 25 30 35 40; do [ -f $CK/$NAME/weights_epoch_$e.pt ] && cp $CK/$NAME/weights_epoch_$e.pt $H/; done
+  cp $CK/$NAME/config.json $EV/v4.json $H/
+  cp -r $DEC ~/lewm_checkpoints/v4b11_lewm/
+  cp $O/lewm/samples_val_$NAME.npz ~/hot3d_results/v4b/lewm/
+  du -sh $H; du -sh ~
+fi
 echo "LEWM POST OK $NAME"

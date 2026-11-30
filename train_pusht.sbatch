@@ -23,7 +23,10 @@ if [ -n "$LOCAL_COPY" ]; then
     mkdir -p $LD/datasets
     trap "rm -rf $LD" EXIT
     t0=$(date +%s)
-    for T in $LOCAL_COPY; do cp -r "$STABLEWM_HOME/datasets/$T" $LD/datasets/; done   # space-separated list
+    for T in $LOCAL_COPY; do                       # space-separated list; home copy if scratch lost it (wipe)
+        SRC="$STABLEWM_HOME/datasets/$T"; [ -d "$SRC" ] || SRC="$HOME/hot3d_lance/fov110/$T"
+        echo "local copy source: $SRC"; cp -r "$SRC" $LD/datasets/
+    done
     echo "local copy of $LOCAL_COPY: $(du -sh $LD/datasets | cut -f1) in $(( $(date +%s) - t0 )) s"
     export LOCAL_DATASET_DIR=$LD
 fi

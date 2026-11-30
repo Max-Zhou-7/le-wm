@@ -16,4 +16,4 @@ hot3d:
   v4:
     tables: [train, val, nogt]
     exclude_person: P0001
-    norm_json: /scratch/zhou.zilu/stable-wm/checkpoints/v4b11_dino_head_s3072/v4.json   # same stats as the 11p DINOv2 predictors
+    norm_json: /home/zhou.zilu/lewm_checkpoints/v4b11/v4b11_dino_head_s3072/v4.json   # same stats as the 11p DINOv2 predictors (home copy)

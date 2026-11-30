@@ -7,7 +7,7 @@
 set -e
 V=$1; N=${2:-2}; S=${3:-3072}
 NAME=v4b11_lewm_${V}_s$S
-export DATA=hot3d_v4 SPT_CACHE_DIR=/scratch/$USER/spt_cache
+export DATA=hot3d_v4 SPT_CACHE_DIR=${SPT_CACHE_DIR:-/scratch/$USER/spt_cache}
 export LOCAL_COPY="hot3d_train_fov110.lance hot3d_val_fov110.lance hot3d_nogt_fov110.lance"
 ARGS="full output_model_name=$NAME data.hot3d.action_variant=$V seed=$S num_workers=14 +val_num_workers=2 \
 trainer.max_epochs=40"
