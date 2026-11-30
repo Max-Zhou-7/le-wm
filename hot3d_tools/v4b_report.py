@@ -22,7 +22,10 @@ GAPS = [1, 2, 4, 8, 16, 32]
 MS = [100 * g for g in GAPS]
 VARS6 = ["none", "head", "head_wrists", "head_wrists_fingers", "head_gaze", "all"]
 VARS_BOTH = ["none", "head", "head_gaze", "all"]
-BASE = [("TimeWarp", "tw"), ("TimeWarp-fill", "tw_fill"), ("DepthWarp-fill", "dw")]
+BASE = [("identity-warp control", "repeat_id"), ("TimeWarp", "tw"), ("TimeWarp-fill", "tw_fill"),
+        ("DepthWarp-fill", "dw"), ("DepthWarp-fill v1 (224 source)", "dw_v1")]
+LABEL = {"repeat_id": "identity-warp control", "tw": "TimeWarp", "tw_fill": "TimeWarp-fill", "dw": "DepthWarp-fill",
+         "dw_v1": "DepthWarp-fill v1"}
 HDR = "| method | " + " | ".join(f"{m} ms" for m in MS) + " |"
 SEP = "|---" * (len(MS) + 1) + "|"
 
@@ -146,7 +149,7 @@ def figure(rep, panels, out, title):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    cols = {"tw": "black", "tw_fill": "#8c564b", "dw": "#17becf", ("6p", "head"): "#1f77b4", ("11p", "head"): "#1f77b4",
+    cols = {"repeat_id": "#9467bd", "dw_v1": "#aec7e8", "tw": "black", "tw_fill": "#8c564b", "dw": "#17becf", ("6p", "head"): "#1f77b4", ("11p", "head"): "#1f77b4",
             ("6p", "none"): "#7f7f7f", ("11p", "none"): "#7f7f7f", ("6p", "all"): "#d62728", ("11p", "all"): "#d62728",
             ("6p", "head_gaze"): "#ff7f0e", ("11p", "head_gaze"): "#ff7f0e"}
     nc = min(3, len(panels)); nr = (len(panels) + nc - 1) // nc
@@ -159,7 +162,7 @@ def figure(rep, panels, out, title):
             m = np.array([r[g]["mean"] if r[g] else np.nan for g in GAPS])
             lo = np.array([r[g]["lo"] if r[g] else np.nan for g in GAPS]); hi = np.array([r[g]["hi"] if r[g] else np.nan for g in GAPS])
             ls = (":" if isinstance(key, str) else ("--" if key[0] == "6p" else "-"))
-            lab = {"tw": "TimeWarp", "tw_fill": "TimeWarp-fill", "dw": "DepthWarp-fill"}.get(key) if isinstance(key, str) else " ".join(key)
+            lab = LABEL.get(key) if isinstance(key, str) else " ".join(key)
             ax.plot(x, m, ls, marker="o", ms=3, color=cols.get(key, None), label=lab)
             ax.fill_between(x, lo, hi, color=cols.get(key, "gray"), alpha=.1)
         ax.axhline(0, color="k", lw=.8)
@@ -179,9 +182,17 @@ def main():
     ap.add_argument("samples"); ap.add_argument("out_dir")
     ap.add_argument("--geom-json", required=True); ap.add_argument("--rot-json", required=True)
     ap.add_argument("--dw-json", required=True); ap.add_argument("--fig-dir", default="figs/v4b")
+    ap.add_argument("--v1-samples", default="", help="samples of the v1 run: its DepthWarp rows are shown as dw_v1")
+    ap.add_argument("--v1-dw-json", default="")
     a = ap.parse_args()
     os.makedirs(a.out_dir, exist_ok=True); os.makedirs(a.fig_dir, exist_ok=True)
     S = dict(np.load(a.samples))
+    if a.v1_samples:
+        V1 = np.load(a.v1_samples)
+        assert (V1["R"] == S["R"]).all()
+        for k in V1.files:
+            if k.startswith("dw|"):
+                S["dw_v1|" + k[3:]] = V1[k]
     rep = Rep(S)
     gj, rj, dj = json.load(open(a.geom_json)), json.load(open(a.rot_json)), json.load(open(a.dw_json))
     L = rep.L
@@ -193,13 +204,32 @@ def main():
           "finger inputs flagged missing there). `<` 0 = better than repeat-last.", ""]
     # ---------------- DepthWarp sanity
     L += ["## DepthWarp: model, speed, sanity checks", "",
+          f"- Version: {dj.get('version', 'v1: colour from the stored 224 frame')}.",
+          "- Geometry: depth of frame r, every 224 px split into 4x4 sub-points, moved with the TRUE head rotation and "
+          "movement into the target camera, z-buffered on a 448 grid (nearest wins). v2 then samples each covered 448 "
+          "cell BACKWARD: cell ray x its splatted depth -> source camera -> Fisheye624 (online calib of frame r) -> "
+          "bilinear in the 512 fisheye, box-averaged to 224 like TimeWarp; uncovered = unwarped last frame "
+          "(TimeWarp-fill rule). v1 (kept as `DepthWarp-fill v1`) copied the colour of the stored 224 frame "
+          "(nearest) and box-averaged: two resamplings of an already resampled frame.",
           f"- Depth model: `{dj['depth_model']}` (transformers, lewm env; no new package). Input: {dj['depth_input']}; "
           f"output used as {dj['depth_assumed']}.",
           f"- Speed on {dj['gpu']}: depth {dj['depth_fps']:.0f} frames/s (batch 64, fp32); warp {dj['warp_ms_per_image']:.1f} ms "
-          f"per image (4x4 sub-points, z-buffer on a 448 grid); whole val run {dj['total_s'] / 60:.1f} min for "
-          f"{dj['windows']} windows x 6 gaps.",
-          f"- Zero motion: max abs difference to the last frame {dj['identity_max_abs_err']:.1f}/255; mean coverage outside "
-          f"the lens corners {dj['identity_cov_outside_corners_mean']:.4f}.", ""]
+          f"per image; whole val run {dj['total_s'] / 60:.1f} min for {dj['windows']} windows x 6 gaps."]
+    if "identity_vs_timewarp_identity_mean_abs" in dj:
+        L += [f"- Zero motion: v2 equals TimeWarp with R = I (same fisheye sampling): mean abs difference "
+              f"{dj['identity_vs_timewarp_identity_mean_abs']:.3f}/255 (max {dj['identity_vs_timewarp_identity_max_abs']:.0f}, "
+              f"lens-corner rim); vs the stored frame {dj['identity_vs_stored_frame_mean_abs']:.2f}/255 (= the resampling "
+              f"cost the identity-warp control measures). Torch vs numpy Fisheye624: max {dj['proj_torch_vs_numpy_max_px']:.1e} px.",
+              f"- Coverage (newly visible / covered regions): v2 agrees with v1 on {dj.get('cov_agreement_with_v1', float('nan')):.4f} "
+              "of pixels; the regions are still defined by v1 coverage, so forecast region scores did not need a rerun."]
+    else:
+        L += [f"- Zero motion: max abs difference to the last frame {dj['identity_max_abs_err']:.1f}/255; mean coverage "
+              f"outside the lens corners {dj['identity_cov_outside_corners_mean']:.4f}."]
+    if "repeat_id|g1|dec" in S:
+        L += ["- Identity-warp control = the last real frame passed through the v2 pipeline with zero motion (fisheye -> "
+              "pinhole resampling only), scored exactly like the warps. Its difference vs repeat-last is the resampling "
+              "cost alone; `warp − control` rows below remove it."]
+    L += [""]
     L += ["DepthWarp vs TimeWarp on pixels BOTH cover (pixel MAE /255, DepthWarp − TimeWarp; < 0 = DepthWarp better):", ""]
     subs = {"all windows": {g: None for g in GAPS},
             "slow turns": {g: ~S[f"fast|g{g}"] for g in GAPS}, "fast turns": {g: S[f"fast|g{g}"] for g in GAPS},
@@ -234,6 +264,16 @@ def main():
     rep.abs_table("dec", 2)
     L += ["Difference vs repeat-last:", ""]
     J["dec"], _ = rep.diff_table("dec", 2)
+    if "repeat_id|g1|dec" in S:
+        L += ["Warp minus identity-warp control (gain from moving the view, with the resampling cost removed; < 0 = the "
+              "warp is better than the resampled last frame):", "", HDR, SEP]
+        J["dec_vs_control"] = {}
+        for lab, m in BASE:
+            if m != "repeat_id" and f"{m}|g1|dec" in S:
+                r = {g: rep.st(rep.x(m, g, "dec") - rep.x("repeat_id", g, "dec")) for g in GAPS}
+                J["dec_vs_control"][m] = r
+                L.append(f"| {lab} − control | " + " | ".join(fmt(r[g], True, 2) for g in GAPS) + " |")
+        L.append("")
     pairs = [(("11p", v), ("6p", v)) for v in VARS_BOTH] + [
         (("11p", "head"), ("11p", "none")), (("11p", "head_gaze"), ("11p", "head")), (("11p", "all"), ("11p", "head")),
         (("6p", "head"), ("6p", "none")), (("6p", "head_gaze"), ("6p", "head")), (("6p", "all"), ("6p", "head"))]
@@ -271,8 +311,14 @@ def main():
             for lab, m in [("repeat-last", "repeat")] + BASE:
                 L.append(f"| {lab} · {rg} | " + " | ".join(fmt(rep.st(rep.x(m, g, f"pix_{rg}") * 255), False, 2) for g in GAPS) + " |")
         L.append("")
+    # ---------------- secondary
+    L += ["## Secondary: own feature space (TRAINING OBJECTIVE of the predictors; favours forecasts)", ""]
+    J["feat"], _ = rep.diff_table("feat", 3, with_spread=False)
+    L += ["## Secondary: head-tilt probe (deg)", ""]
+    rep.abs_table("up", 2, extra=[("oracle (real target)", "oracle")])
+    J["up"], _ = rep.diff_table("up", 2, with_spread=False)
     # ---------------- rotation readout
-    L += ["## Head-rotation readout (deg)", "",
+    L += ["## Secondary check: head-rotation readout (deg; not a main metric: the probe is weak, see oracle vs zero)", "",
           "Ridge probe per gap on REAL frame pairs (t, t+k) of the 6 train people, input [z_t, z_{t+k} − z_t] "
           "(DINOv2-small), lambda by leave-one-person-out on train. Applied as [z_r, z_hat − z_r]. Error = "
           "||rotation vector − true|| (deg). Oracle = probe on the real target frame; zero = predicting no rotation.",
@@ -281,12 +327,6 @@ def main():
     rep.abs_table("rot", 2, extra=[("oracle (real target)", "oracle"), ("zero rotation", "zero")])
     L += ["Difference vs repeat-last:", ""]
     J["rot"], _ = rep.diff_table("rot", 2)
-    # ---------------- secondary
-    L += ["## Secondary: own feature space (TRAINING OBJECTIVE of the predictors; favours forecasts)", ""]
-    J["feat"], _ = rep.diff_table("feat", 3, with_spread=False)
-    L += ["## Secondary: head-tilt probe (deg)", ""]
-    rep.abs_table("up", 2, extra=[("oracle (real target)", "oracle")])
-    J["up"], _ = rep.diff_table("up", 2, with_spread=False)
     open(f"{a.out_dir}/v4b_val.md", "w").write("\n".join(L))
     def strkeys(o):
         if isinstance(o, dict):
@@ -295,13 +335,12 @@ def main():
     json.dump(strkeys(J), open(f"{a.out_dir}/v4b_val.json", "w"), indent=1, default=str)
     # ---------------- figures
     sel = lambda res, ks: {k: res[k] for k in ks if k in res}
-    main_keys = ["tw", "tw_fill", "dw", ("6p", "head"), ("11p", "head"), ("6p", "all"), ("11p", "all"), ("6p", "none"), ("11p", "none")]
+    main_keys = ["repeat_id", "tw", "tw_fill", "dw", "dw_v1", ("6p", "head"), ("11p", "head"), ("6p", "all"), ("11p", "all"), ("6p", "none"), ("11p", "none")]
     figure(rep, [("decoded whole frame (main)", sel(J["dec"], main_keys)),
-                 ("head-rotation readout (deg)", sel(J["rot"], main_keys)),
                  ("pixel MAE /255 (warps)", J["pix"])],
            f"{a.fig_dir}/v4b_main_val.png", "v4b val (P0001): difference vs repeat-last (< 0 = better), 95% CI; "
            "solid 11p, dashed 6p, dotted warps")
-    bk = ["dw", "tw_fill", ("6p", "head"), ("11p", "head"), ("11p", "all")]
+    bk = ["repeat_id", "dw", "tw_fill", ("6p", "head"), ("11p", "head"), ("11p", "all")]
     pan = []
     for jk, regs in [("b_motion", ("rotation-heavy", "movement-heavy")), ("b_turn", ("slow", "fast"))]:
         for rg in regs:
