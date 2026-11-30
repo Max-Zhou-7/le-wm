@@ -44,12 +44,102 @@ def lejepa_forward(self, batch, stage, cfg):
     self.log_dict(losses_dict, on_step=True, sync_dist=True)
     return output
 
+class MultiSubset(torch.utils.data.Dataset):
+    """Several swm datasets, each restricted to a list of clip indices, as one dataset (keeps swm's batched
+    __getitems__ per table)."""
+
+    def __init__(self, parts):
+        import numpy as np
+        self.parts = parts                                     # [(dataset, idx list)]
+        self.cum = np.cumsum([0] + [len(i) for _, i in parts])
+
+    def __len__(self):
+        return int(self.cum[-1])
+
+    def _loc(self, i):
+        import numpy as np
+        k = int(np.searchsorted(self.cum, i, side="right") - 1)
+        return k, self.parts[k][1][i - self.cum[k]]
+
+    def __getitem__(self, i):
+        k, j = self._loc(i)
+        return self.parts[k][0][j]
+
+    def __getitems__(self, indices):
+        out = [None] * len(indices)
+        groups = {}
+        for pos, i in enumerate(indices):
+            k, j = self._loc(i)
+            groups.setdefault(k, []).append((pos, j))
+        for k, lst in groups.items():
+            res = self.parts[k][0].__getitems__([j for _, j in lst])
+            for (pos, _), r in zip(lst, res):
+                out[pos] = r
+        return out
+
+
+def load_hot3d_v4(cfg):
+    """Experiment v4b LeWM pilot: the 11-person v4 split. Tables train + val + nogt (old HOT3D tables), every clip of
+    the held-out person (P0001) removed; 50 ms rule as v3. Input = action2 (66 per raw row; loaded under the name
+    'action' so swm stacks it by frameskip), normalized with the SAME stats as the 11p DINOv2 predictors (v4.json),
+    variant mask applied; no-GT wrist/finger parts are already flagged missing in action2."""
+    import json
+    import sys
+    import numpy as np
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "hot3d_tools"))
+    from v4 import ActionTransformV2, person_of
+    from hot3d_tools.windows import swm_valid_indices
+    from stable_pretraining import data as dt
+    h = cfg.data.hot3d
+    norm = json.load(open(h.v4.norm_json))
+    tf_act = dt.transforms.WrapTorchTransform(
+        ActionTransformV2(np.array(norm["action_mean"]), np.array(norm["action_std"]), h.action_variant),
+        source="action", target="action")
+    dataset_cfg = OmegaConf.to_container(cfg.data.dataset, resolve=True)
+    dataset_cfg.pop("name")
+    cache_dir = os.environ.get("LOCAL_DATASET_DIR", None)
+    parts, first = [], None
+    for tab in h.v4.tables:
+        ds = swm.data.load_dataset(f"hot3d_{tab}_fov110.lance", transform=None, cache_dir=cache_dir, **dataset_cfg)
+        ds._cache["action"] = ds._cache["action2"]           # the model input is action2
+        del ds._cache["action2"]
+        ds._keys.remove("action2")
+        ds._update_fetch_columns()
+        assert ds.get_dim("action") == 66
+        rec = np.asarray(ds.get_col_data("recording")).reshape(-1)
+        keep = swm_valid_indices(ds, ds.get_col_data("t_sec"), max_dt=h.max_dt)
+        ep_person = np.array([person_of([rec[off]])[0] for off in ds.offsets])
+        keep = [i for i in keep if ep_person[ds.clip_indices[i][0]] != h.v4.exclude_person]
+        ds.transform = spt.data.transforms.Compose(
+            get_img_preprocessor(source='pixels', target='pixels', img_size=cfg.img_size), tf_act)
+        print(f"v4 {tab}: {len(keep)}/{len(ds)} clips kept (50 ms rule, without {h.v4.exclude_person}); "
+              f"people {sorted(set(ep_person) - {h.v4.exclude_person})}", flush=True)
+        parts.append((ds, keep))
+        first = first or ds
+    print(f"v4 total {sum(len(k) for _, k in parts)} clips; action variant {h.action_variant}", flush=True)
+    return MultiSubset(parts), first
+
+
 @hydra.main(version_base=None, config_path="./config/train", config_name="lewm")
 def run(cfg):
     #########################
     ##       dataset       ##
     #########################
+    hot3d = cfg.data.get("hot3d")
+    if hot3d and hot3d.get("v4"):
+        split_source, dataset = load_hot3d_v4(cfg)
+        with open_dict(cfg):
+            cfg.model.action_encoder.input_dim = cfg.data.dataset.frameskip * dataset.get_dim("action")
+    else:
+        split_source = load_default(cfg)
+    rnd_gen = torch.Generator().manual_seed(cfg.seed)
+    train_set, val_set = spt.data.random_split(
+        split_source, lengths=[cfg.train_split, 1 - cfg.train_split], generator=rnd_gen
+    )
+    return run_rest(cfg, train_set, val_set, rnd_gen)
 
+
+def load_default(cfg):
     dataset_cfg = OmegaConf.to_container(cfg.data.dataset, resolve=True)
     dataset_name = dataset_cfg.pop("name")
     cache_dir = os.environ.get("LOCAL_DATASET_DIR", None)
@@ -83,12 +173,10 @@ def run(cfg):
         print(f"hot3d: {len(keep)}/{len(dataset)} clips pass the {hot3d.max_dt * 1000:.0f} ms rule; "
               f"action variant {hot3d.action_variant}", flush=True)
         split_source = torch.utils.data.Subset(dataset, keep)
+    return split_source
 
-    rnd_gen = torch.Generator().manual_seed(cfg.seed)
-    train_set, val_set = spt.data.random_split(
-        split_source, lengths=[cfg.train_split, 1 - cfg.train_split], generator=rnd_gen
-    )
 
+def run_rest(cfg, train_set, val_set, rnd_gen):
     train = torch.utils.data.DataLoader(train_set, **cfg.loader,shuffle=True, drop_last=True, generator=rnd_gen)
     # workers start one at a time (~35 s each, spawn + heavy imports): keep the val loader small
     val_loader_cfg = {**cfg.loader, "num_workers": cfg.get("val_num_workers", cfg.loader.num_workers)}
@@ -146,11 +234,15 @@ def run(cfg):
     )
 
     ckpt_path = run_dir / f"{cfg.output_model_name}_weights.ckpt"
+    resume = cfg.get("resume_from")       # Lightning last.ckpt of an earlier job: full state (epoch, optimizer, LR)
+    if resume:
+        print(f"RESUME from {resume} (full state)", flush=True)
     manager = spt.Manager(
         trainer=trainer,
         module=world_model,
         data=data_module,
-        ckpt_path=ckpt_path if ckpt_path.exists() else None,
+        ckpt_path=resume if resume else (ckpt_path if ckpt_path.exists() else None),
+        weights_only=False if resume else True,
     )
 
     manager()

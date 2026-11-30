@@ -1,0 +1,19 @@
+# Experiment v4b LeWM pilot: 11-person v4 split (old train + val + nogt tables without P0001), action2 input.
+dataset:
+  num_steps: ${eval:'${num_preds} + ${history_size}'}
+  frameskip: 3
+  name: hot3d_train_fov110.lance        # unused (tables below)
+  keys_to_load:
+    - pixels
+    - action
+    - action2
+  keys_to_cache:
+    - action
+    - action2
+hot3d:
+  action_variant: head                  # v4 variants: none | head | head_wrists | head_wrists_fingers | head_gaze | all
+  max_dt: 0.05
+  v4:
+    tables: [train, val, nogt]
+    exclude_person: P0001
+    norm_json: /scratch/zhou.zilu/stable-wm/checkpoints/v4b11_dino_head_s3072/v4.json   # same stats as the 11p DINOv2 predictors

@@ -23,12 +23,23 @@ if [ -n "$LOCAL_COPY" ]; then
     mkdir -p $LD/datasets
     trap "rm -rf $LD" EXIT
     t0=$(date +%s)
-    cp -r "$STABLEWM_HOME/datasets/$LOCAL_COPY" $LD/datasets/
+    for T in $LOCAL_COPY; do cp -r "$STABLEWM_HOME/datasets/$T" $LD/datasets/; done   # space-separated list
     echo "local copy of $LOCAL_COPY: $(du -sh $LD/datasets | cut -f1) in $(( $(date +%s) - t0 )) s"
     export LOCAL_DATASET_DIR=$LD
 fi
 
-CMD="python train.py data=${DATA:-pusht} wandb.enabled=false ${*:2}"
+# SPT_CACHE_DIR: Lightning checkpoints (last.ckpt, used to resume) go to scratch instead of ~/.cache (home quota)
+[ -n "$SPT_CACHE_DIR" ] && echo "SPT_CACHE_DIR=$SPT_CACHE_DIR"
+# RESUME_JOB=<slurm job id>: continue that job's run from its Lightning last.ckpt (full state: epoch, optimizer, LR)
+EXTRA=""
+if [ -n "$RESUME_JOB" ]; then
+    META=$(grep -l "\"slurm_job_id\": \"$RESUME_JOB\"" ${SPT_CACHE_DIR:-$HOME/.cache/stable-pretraining}/runs/*/*/*/run_meta.json | head -1)
+    CK=$(dirname "$META")/checkpoints/last.ckpt
+    [ -f "$CK" ] || { echo "RESUME: no last.ckpt for job $RESUME_JOB ($META)"; exit 1; }
+    echo "RESUME from job $RESUME_JOB: $CK"
+    EXTRA="+resume_from=$CK"
+fi
+CMD="python train.py data=${DATA:-pusht} wandb.enabled=false ${*:2} $EXTRA"
 if [ "$MODE" = "smoke" ]; then
     timeout ${SMOKE_MIN:-15}m $CMD; rc=$?
     [ $rc -eq 124 ] && { echo "SMOKE OK"; exit 0; }
