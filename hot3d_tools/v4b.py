@@ -540,7 +540,8 @@ def load_dw(dw_dir, R, D):
     pos = {r: i for i, r in enumerate(Rc)}
     idx = np.array([pos[r] for r in R])
     cat = lambda k: np.concatenate([p[k] for p in parts])[idx]
-    return cat("dw_fill"), cat("cov"), cat("depth")
+    dep = cat("depth") if "depth" in parts[0].files else None   # v2 (fisheye) files store no depth
+    return cat("dw_fill"), cat("cov"), dep
 
 
 def run_fig(a):
