@@ -182,7 +182,7 @@ def run_report(a):
         assert (S["R"] == R0).all(), n
     bt = Boot(D["rec"])
     rid = bt.rid(D["rec"])
-    st = lambda x: dict(zip(("mean", "lo", "hi", "n"), bt.stat(x, rid)))
+    st = lambda x: bt.stat(x, rid)          # dict(mean, lo, hi, n)
     x = lambda S, k: S[k].astype(np.float64)
     # rows: (label, pipeline, method key)
     rows = []

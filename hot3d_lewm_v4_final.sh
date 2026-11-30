@@ -5,8 +5,8 @@ cd ~/ondemand/dev/LeWM_forecasting/le-wm
 export STABLEWM_HOME=/scratch/$USER/stable-wm
 CK=$STABLEWM_HOME/checkpoints; EMB=/scratch/$USER/hot3d/emb; O=/scratch/$USER/hot3d/v4b/lewm
 L=$STABLEWM_HOME/datasets
-python hot3d_tools/lewm_pilot.py bench $CK/v4b11_lewm_head_s3072_ep40 $CK/v4b11_dino_head_s3072 $O/bench.json --cpu-threads 8
-python hot3d_tools/lewm_pilot.py probe $L $O/probe.json --feat "LeWM head=$EMB/v4b11_lewm_head_s3072" \
+[ -f $O/bench.json ] || python hot3d_tools/lewm_pilot.py bench $CK/v4b11_lewm_head_s3072_ep40 $CK/v4b11_dino_head_s3072 $O/bench.json --cpu-threads 8
+[ -f $O/probe.json ] || python hot3d_tools/lewm_pilot.py probe $L $O/probe.json --feat "LeWM head=$EMB/v4b11_lewm_head_s3072" \
   "LeWM all=$EMB/v4b11_lewm_all_s3072" "DINOv2-small (cls_grid)=$EMB/dinov2s_v4"
 python hot3d_tools/lewm_pilot.py report $O/report --dino /scratch/$USER/hot3d/v4b/samples_val_v2.npz \
   --lewm "LeWM head=$O/samples_val_v4b11_lewm_head_s3072.npz" "LeWM all=$O/samples_val_v4b11_lewm_all_s3072.npz" \
