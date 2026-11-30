@@ -100,7 +100,8 @@ def load_hot3d_v4(cfg):
     cache_dir = os.environ.get("LOCAL_DATASET_DIR", None)
     parts, first = [], None
     for tab in h.v4.tables:
-        ds = swm.data.load_dataset(f"hot3d_{tab}_fov110.lance", transform=None, cache_dir=cache_dir, **dataset_cfg)
+        kw = {k: (list(v) if isinstance(v, list) else v) for k, v in dataset_cfg.items()}   # swm keeps the lists
+        ds = swm.data.load_dataset(f"hot3d_{tab}_fov110.lance", transform=None, cache_dir=cache_dir, **kw)
         ds._cache["action"] = ds._cache["action2"]           # the model input is action2
         del ds._cache["action2"]
         ds._keys.remove("action2")
