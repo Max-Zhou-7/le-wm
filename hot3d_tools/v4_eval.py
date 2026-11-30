@@ -44,7 +44,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 from actions import pose7_to_Rt  # noqa: E402
 from actions_v2 import DIM  # noqa: E402
 from gap_eval import FS, GAPS, HIST, anchors  # noqa: E402
-from v4 import ActionTransformV2, VAL_PERSON, episodes, load_cat, person_of, split_masks  # noqa: E402
+from v4 import EVAL_PEOPLE, EVAL_TABLES, SPLIT, ActionTransformV2, VAL_PERSON, episodes, load_cat, person_of, split_masks  # noqa: E402
 
 K = max(GAPS)
 MEAN = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
@@ -57,7 +57,7 @@ def load_data(lance_dir):
     import lance
     cols = ["episode_idx", "step_idx", "t_sec", "recording", "T_world_device", "T_device_camera", "head_valid",
             "action2"]
-    C = load_cat(lance_dir, cols)
+    C = load_cat(lance_dir, cols, EVAL_TABLES)
     N = len(C["t_sec"])
     Rwd, twd = pose7_to_Rt(C["T_world_device"].astype(np.float64))
     Rdc, tdc = pose7_to_Rt(C["T_device_camera"].astype(np.float64))
@@ -66,7 +66,8 @@ def load_data(lance_dir):
              t=C["t_sec"].astype(np.float64).reshape(-1), rec=C["recording"].reshape(-1),
              Rwc=Rwd @ Rdc, twc=twd + np.einsum("nij,nj->ni", Rwd, tdc),
              hv=C["head_valid"].reshape(-1) > 0.5, action2=C["action2"].astype(np.float32))
-    D["ds"] = [lance.dataset(f"{lance_dir}/hot3d_{s}_fov110.lance") for s in ("train", "val")]
+    D["ds"] = [lance.dataset(f"{lance_dir}/hot3d_{s}_fov110.lance") for s in EVAL_TABLES]
+    D["tables"] = EVAL_TABLES
     D["train_mask"], D["val_mask"] = split_masks(D["rec"])
     return D
 
@@ -86,7 +87,7 @@ def frames(D, rows):
     from torchvision.io import decode_jpeg
     out = [None] * len(rows)
     rows = np.asarray(rows)
-    for k in (0, 1):
+    for k in range(len(D["ds"])):
         sel = np.flatnonzero(D["table"][rows] == k)
         if len(sel):
             blobs = D["ds"][k].take(D["table_row"][rows[sel]].tolist(), columns=["pixels"])["pixels"].to_pylist()
@@ -255,7 +256,7 @@ def run_dino(a):
     if a.smoke:      # smoke test: first N windows of the first (sorted) val recording
         first = sorted(set(D["rec"][R].tolist()))[0]
         R = R[D["rec"][R] == first][:a.smoke]
-    print(f"val person {VAL_PERSON}: {len(R)} windows, {len(np.unique(D['rec'][R]))} recordings", flush=True)
+    print(f"{SPLIT} people {EVAL_PEOPLE}: {len(R)} windows, {len(np.unique(D['rec'][R]))} recordings", flush=True)
     Fs = [np.load(f"{a.feat_dir}/emb_{s}.npy", mmap_mode="r") for s in ("train", "val")]
     def Z(rows):
         rows = np.asarray(rows)
@@ -324,6 +325,9 @@ def run_tw(a):
     D = load_data(a.lance_dir)
     R = val_anchors(D)
     recs = sorted(set(D["rec"][R].tolist()))
+    if a.rec == "" and a.index >= len(recs):
+        print(f"TW: index {a.index} >= {len(recs)} recordings with windows; nothing to do")
+        return
     rec = recs[a.index] if a.rec == "" else a.rec
     Rr = R[D["rec"][R] == rec]
     tw, twf, pix = timewarp(D, Rr, a.fisheye_dir)

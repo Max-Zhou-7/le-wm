@@ -184,7 +184,10 @@ def main():
     ap.add_argument("--dw-json", required=True); ap.add_argument("--fig-dir", default="figs/v4b")
     ap.add_argument("--v1-samples", default="", help="samples of the v1 run: its DepthWarp rows are shown as dw_v1")
     ap.add_argument("--v1-dw-json", default="")
+    ap.add_argument("--split", default="val", choices=["val", "test"])
     a = ap.parse_args()
+    global WHO
+    WHO = "val, P0001" if a.split == "val" else "TEST, P0003 + P0010 (single run)"
     os.makedirs(a.out_dir, exist_ok=True); os.makedirs(a.fig_dir, exist_ok=True)
     S = dict(np.load(a.samples))
     if a.v1_samples:
@@ -197,7 +200,7 @@ def main():
     gj, rj, dj = json.load(open(a.geom_json)), json.load(open(a.rot_json)), json.load(open(a.dw_json))
     L = rep.L
     J = {}
-    L += ["# Experiment v4b (val, P0001): more people, DepthWarp, breakdowns", "",
+    L += [f"# Experiment v4b ({WHO}): more people, DepthWarp, breakdowns", "",
           f"Windows: {len(S['R'])}, recordings: {len(set(S['rec']))}. One decoder (11 people) for every method and the "
           "reference. Forecast rows = per-window difference vs repeat-last, averaged over 3 seeds; [95% recording-"
           "bootstrap CI]. 6p = predictors trained on 6 people (v4), 11p = + the 62 no-GT recordings (5 people; wrist/"
@@ -214,7 +217,7 @@ def main():
           f"- Depth model: `{dj['depth_model']}` (transformers, lewm env; no new package). Input: {dj['depth_input']}; "
           f"output used as {dj['depth_assumed']}.",
           f"- Speed on {dj['gpu']}: depth {dj['depth_fps']:.0f} frames/s (batch 64, fp32); warp {dj['warp_ms_per_image']:.1f} ms "
-          f"per image; whole val run {dj['total_s'] / 60:.1f} min for {dj['windows']} windows x 6 gaps."]
+          f"per image; whole {a.split} run {dj['total_s'] / 60:.1f} min for {dj['windows']} windows x 6 gaps."]
     if "identity_vs_timewarp_identity_mean_abs" in dj:
         L += [f"- Zero motion: v2 equals TimeWarp with R = I (same fisheye sampling): mean abs difference "
               f"{dj['identity_vs_timewarp_identity_mean_abs']:.3f}/255 (max {dj['identity_vs_timewarp_identity_max_abs']:.0f}, "
@@ -296,12 +299,12 @@ def main():
     th = gj["thresholds"]
     L += ["## Breakdown 1: rotation-heavy vs movement-heavy windows (decoded whole frame, difference vs repeat)", "",
           "Split per gap by camera movement / rotation (cm per deg) at the TRAIN median (6 train people): " +
-          ", ".join(f"{ms} ms {th[f'g{g}']['ratio_cm_per_deg']:.2f}" for g, ms in zip(GAPS, MS)) + ". Val share movement-heavy: " +
+          ", ".join(f"{ms} ms {th[f'g{g}']['ratio_cm_per_deg']:.2f}" for g, ms in zip(GAPS, MS)) + f". {a.split.capitalize()} share movement-heavy: " +
           ", ".join(f"{gj['val_shares'][f'g{g}']['move_heavy']:.2f}" for g in GAPS) + ".", ""]
     J["b_motion"] = rep.split_table("dec", 2, {"rotation-heavy": subs["rotation-heavy"], "movement-heavy": subs["movement-heavy"]}, keys)
     L += ["## Breakdown 2: slow vs fast turns (decoded whole frame, difference vs repeat)", "",
           "Split per gap at the TRAIN median head rotation (deg): " +
-          ", ".join(f"{ms} ms {th[f'g{g}']['theta_deg']:.1f}" for g, ms in zip(GAPS, MS)) + ". Val share fast: " +
+          ", ".join(f"{ms} ms {th[f'g{g}']['theta_deg']:.1f}" for g, ms in zip(GAPS, MS)) + f". {a.split.capitalize()} share fast: " +
           ", ".join(f"{gj['val_shares'][f'g{g}']['fast']:.2f}" for g in GAPS) + ".", ""]
     J["b_turn"] = rep.split_table("dec", 2, {"slow": subs["slow turns"], "fast": subs["fast turns"]}, keys)
     for title, regs, jk in [("Breakdown 3: newly visible vs covered area", ("uncov", "cov"), "b_newvis"),
@@ -340,18 +343,18 @@ def main():
     rep.abs_table("rot", 2, extra=[("oracle (real target)", "oracle"), ("zero rotation", "zero")])
     L += ["Difference vs repeat-last:", ""]
     J["rot"], _ = rep.diff_table("rot", 2)
-    open(f"{a.out_dir}/v4b_val.md", "w").write("\n".join(L))
+    open(f"{a.out_dir}/v4b_{a.split}.md", "w").write("\n".join(L))
     def strkeys(o):
         if isinstance(o, dict):
             return {(" ".join(map(str, k)) if isinstance(k, tuple) else str(k)): strkeys(v) for k, v in o.items()}
         return o
-    json.dump(strkeys(J), open(f"{a.out_dir}/v4b_val.json", "w"), indent=1, default=str)
+    json.dump(strkeys(J), open(f"{a.out_dir}/v4b_{a.split}.json", "w"), indent=1, default=str)
     # ---------------- figures
     sel = lambda res, ks: {k: res[k] for k in ks if k in res}
     main_keys = ["repeat_id", "tw", "tw_fill", "dw", "dw_v1", ("6p", "head"), ("11p", "head"), ("6p", "all"), ("11p", "all"), ("6p", "none"), ("11p", "none")]
     figure(rep, [("decoded whole frame (main)", sel(J["dec"], main_keys)),
                  ("pixel MAE /255 (warps)", J["pix"])],
-           f"{a.fig_dir}/v4b_main_val.png", "v4b val (P0001): difference vs repeat-last (< 0 = better), 95% CI; "
+           f"{a.fig_dir}/v4b_main_{a.split}.png", f"v4b {WHO}: difference vs repeat-last (< 0 = better), 95% CI; "
            "solid 11p, dashed 6p, dotted warps")
     bk = ["repeat_id", "dw", "tw_fill", ("6p", "head"), ("11p", "head"), ("11p", "all")]
     pan = []
@@ -361,8 +364,8 @@ def main():
     for jk, regs in [("b_newvis", ("uncov", "cov")), ("b_hand", ("hand", "bg"))]:
         for rg in regs:
             pan.append((f"{rg} (decoded patches)", sel(J[jk][rg], bk)))
-    figure(rep, pan, f"{a.fig_dir}/v4b_breakdowns_val.png",
-           "v4b val (P0001): breakdowns, difference vs repeat-last (< 0 = better), 95% CI")
+    figure(rep, pan, f"{a.fig_dir}/v4b_breakdowns_{a.split}.png",
+           f"v4b {WHO}: breakdowns, difference vs repeat-last (< 0 = better), 95% CI")
     print("\n".join(L[:30]))
     print("V4B REPORT OK")
 

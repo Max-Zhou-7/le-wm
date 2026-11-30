@@ -11,6 +11,8 @@ Action: action2 (actions_v2.py, 66 per raw row). Normalizer: z-score of every nu
 v4-TRAIN rows where that part is valid; flags stay 0/1; invalid parts are put back to exactly 0; then the variant
 keeps only its parts (and their flags). Variants: none, head, head_wrists, head_wrists_fingers, head_gaze, all.
 """
+import os
+
 import numpy as np
 import torch
 
@@ -21,6 +23,13 @@ TEST_PEOPLE = ("P0003", "P0010")
 TABLES = ("train", "val")
 TABLES_NOGT = ("train", "val", "nogt")   # v4b: + the 62 no-GT recordings (P0004 P0005 P0008 P0016 P0020) -> train
 FOV = 110
+# Evaluation split (user OK for the single v4 test run, 2026-11-29). "val" (default): eval person = P0001, tables
+# train + val. "test": eval people = P0003 + P0010 from the old test table, appended AFTER train + val, so every
+# train / val cat-row index (normalizers, probes, thresholds, training) is unchanged. Training never uses "test".
+SPLIT = os.environ.get("V4_SPLIT", "val")
+assert SPLIT in ("val", "test")
+EVAL_PEOPLE = TEST_PEOPLE if SPLIT == "test" else (VAL_PERSON,)
+EVAL_TABLES = TABLES + (("test",) if SPLIT == "test" else ())
 
 
 def load_cat(lance_dir, columns, tables=TABLES):
@@ -47,9 +56,12 @@ def person_of(rec):
 def split_masks(rec):
     """bool masks over cat rows: v4 train (6 people) and v4 val (VAL_PERSON)."""
     p = person_of(rec)
-    assert not np.isin(p, TEST_PEOPLE).any()
-    val = p == VAL_PERSON
-    return ~val, val
+    if SPLIT == "val":
+        assert not np.isin(p, TEST_PEOPLE).any()
+        val = p == VAL_PERSON
+        return ~val, val
+    ev = np.isin(p, TEST_PEOPLE)
+    return ~ev & (p != VAL_PERSON), ev     # test mode: train = the same 6 people; "val_mask" = the test people
 
 
 def episodes(table, ep):

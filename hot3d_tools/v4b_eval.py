@@ -35,7 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 from gap_eval import FS, GAPS  # noqa: E402
-from v4 import VAL_PERSON  # noqa: E402
+from v4 import EVAL_PEOPLE, SPLIT  # noqa: E402
 from v4_eval import (MEAN, STD, DecScorer, V4Forecaster, ang, dino_feats_model, frames, load_data, load_tw,  # noqa: E402
                      probe_up, raw_actions2, up_target, val_anchors)
 from v4b import corner_mask, hand_masks, load_dw, load_feats_cat, rot_predict  # noqa: E402
@@ -124,7 +124,7 @@ def main():
     hands = hands_all[sel]
     del hands_all
     n, G = len(R), len(GAPS)
-    print(f"val person {VAL_PERSON}: {n} windows, {len(np.unique(D['rec'][R]))} recordings", flush=True)
+    print(f"{SPLIT} people {EVAL_PEOPLE}: {n} windows, {len(np.unique(D['rec'][R]))} recordings", flush=True)
     Z = load_feats_cat(a.feat_dir, D)
     tr = np.flatnonzero(D["train_mask"] & (np.arange(D["N"]) % 3 == 0))
     Ztr = Z(tr)

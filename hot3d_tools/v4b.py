@@ -145,6 +145,12 @@ def run_geom(a):
                 for x0, x1, y0, y1 in bl:
                     m |= (uv[..., 0] >= x0) & (uv[..., 0] <= x1) & (uv[..., 1] >= y0) & (uv[..., 1] <= y1)
                 masks[i, j] = m & ok & ~corner
+    if a.ref_json:      # test: thresholds are the frozen train medians (same train windows -> must be identical)
+        ref = json.load(open(a.ref_json))["thresholds"]
+        for g in GAPS:
+            for k, v in info["thresholds"][f"g{g}"].items():
+                assert abs(v - ref[f"g{g}"][k]) < 1e-9, f"threshold {k} g{g} differs from frozen: {v} vs {ref[f'g{g}'][k]}"
+        print("thresholds identical to", a.ref_json, flush=True)
     info["hand_box_frames"] = dict(with_box=matched, total=total)
     hand_frac = masks.mean((2, 3))
     for j, g in enumerate(GAPS):
@@ -167,12 +173,15 @@ ROT_LAMBDAS = [1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0]
 
 
 def load_feats_cat(feat_dir, D):
-    Fs = [np.load(f"{feat_dir}/emb_{s}.npy", mmap_mode="r") for s in ("train", "val")]
+    tabs = D.get("tables", ("train", "val"))
+    Fs = [np.load(f"{feat_dir}/emb_{s}.npy", mmap_mode="r") for s in tabs]
+    for s_, F_ in zip(tabs, Fs):
+        assert len(F_) == int((D["table"] == tabs.index(s_)).sum()), f"emb_{s_} rows != table rows"
 
     def Z(rows):
         rows = np.asarray(rows)
         out = np.zeros((len(rows), Fs[0].shape[1]), np.float32)
-        for k in (0, 1):
+        for k in range(len(Fs)):
             sel = np.flatnonzero(D["table"][rows] == k)
             if len(sel):
                 tr_ = D["table_row"][rows[sel]]
@@ -590,6 +599,7 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("geom")
     p.add_argument("lance_dir"); p.add_argument("fisheye_dir"); p.add_argument("aria_dir"); p.add_argument("out_dir")
+    p.add_argument("--ref-json", default="", help="frozen geom.json: thresholds must match exactly (test run)")
     p = sp.add_parser("rotprobe")
     p.add_argument("feat_dir"); p.add_argument("lance_dir"); p.add_argument("out")
     p = sp.add_parser("depthwarp")
