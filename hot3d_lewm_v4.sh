@@ -14,7 +14,7 @@ trainer.max_epochs=40"
 prev=${RESUME_JOB0:-}; P0=${PART0:-0}
 for j in $(seq 1 $N); do
   i=$((P0 + j)); MIN=$((i * 445)); MT=$(printf "%02d:%02d:%02d:00" $((MIN / 1440)) $((MIN % 1440 / 60)) $((MIN % 60)))
-  DEP=""; [ -n "$prev" ] && DEP="--dependency=afterany:$prev"
+  DEP=""; [ -n "$prev" ] && [ $j -gt 1 ] && DEP="--dependency=afterany:$prev"   # RESUME_JOB0 has already ended
   RJ=""; [ -n "$prev" ] && RJ="RESUME_JOB=$prev"
   prev=$(env $RJ sbatch --parsable $DEP -J lewm4-$V-$i --time=08:00:00 --gres=gpu:a100:1 --cpus-per-task=16 --mem=96G \
          train_pusht.sbatch $ARGS +trainer.max_time=$MT)
