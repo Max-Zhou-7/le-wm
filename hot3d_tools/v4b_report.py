@@ -274,6 +274,19 @@ def main():
                 J["dec_vs_control"][m] = r
                 L.append(f"| {lab} − control | " + " | ".join(fmt(r[g], True, 2) for g in GAPS) + " |")
         L.append("")
+    if "dw|g1|dec" in S and "tw_fill|g1|dec" in S:
+        L += ["DepthWarp-fill minus TimeWarp-fill (paired, same windows; < 0 = DepthWarp better):", "", HDR, SEP]
+        J["dw_vs_twfill"] = {}
+        for met in ["dec"] + [f"dec_{k}" for k in ("uncov", "cov", "hand", "bg")]:
+            if f"dw|g1|{met}" not in S:
+                continue
+            r = {}
+            for g in GAPS:
+                d = rep.x("dw", g, met) - rep.x("tw_fill", g, met)
+                r[g] = rep.st(d)
+            J["dw_vs_twfill"][met] = r
+            L.append(f"| {met} | " + " | ".join(fmt(r[g], True, 2) for g in GAPS) + " |")
+        L.append("")
     pairs = [(("11p", v), ("6p", v)) for v in VARS_BOTH] + [
         (("11p", "head"), ("11p", "none")), (("11p", "head_gaze"), ("11p", "head")), (("11p", "all"), ("11p", "head")),
         (("6p", "head"), ("6p", "none")), (("6p", "head_gaze"), ("6p", "head")), (("6p", "all"), ("6p", "head"))]
