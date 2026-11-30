@@ -84,6 +84,23 @@ def pix_region(img, tgt, mask):
         return np.where(c > 0, (e * mask).sum((1, 2)) / np.maximum(c, 1) / 255, np.nan).astype(np.float32)
 
 
+def lewm_feats_model(policy, dev="cuda"):
+    """uint8 frames [n,224,224,3] -> LeWM encoder + projector embedding (same path as encode.py, bf16)."""
+    from encode import load_model
+    m = load_model(policy).to(dev).eval()
+
+    @torch.no_grad()
+    def f(imgs_u8, batch=256):
+        out = []
+        for b in range(0, len(imgs_u8), batch):
+            x = torch.as_tensor(np.ascontiguousarray(imgs_u8[b:b + batch])).to(dev).permute(0, 3, 1, 2).float() / 255
+            x = (x - MEAN.to(dev)) / STD.to(dev)
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=str(dev).startswith("cuda")):
+                out.append(m.encode({"pixels": x[:, None]})["emb"][:, 0].float().cpu())
+        return torch.cat(out).numpy()
+    return f
+
+
 def load_rid(dw_dir, R, D):
     recs = sorted(set(D["rec"][R].tolist()))
     parts = [np.load(f"{dw_dir}/dw_{r}.npz") for r in recs]
@@ -98,7 +115,9 @@ def main():
     ap = argparse.ArgumentParser()
     for k in ("lance_dir", "tw_dir", "dw_dir", "geom", "rotprobe", "out"):
         ap.add_argument(k)
-    ap.add_argument("--probe", required=True)
+    ap.add_argument("--probe", required=True, help="up probe npz ('' = skip the up / rotation metrics, e.g. LeWM)")
+    ap.add_argument("--encoder", default="dinov2", help="feature space of feat-dir: 'dinov2' (DINOv2-small cls_grid) or "
+                    "'lewm:<policy>' (LeWM encoder + projector, as encode.py); warps are re-encoded with it")
     ap.add_argument("--decoder", required=True)
     ap.add_argument("--models", nargs="*", default=[])
     ap.add_argument("--base", default="", help="warps-only rerun: copy every key not recomputed (forecasts) from this "
@@ -130,8 +149,9 @@ def main():
     Ztr = Z(tr)
     zscale = float(np.linalg.norm(Ztr - Ztr.mean(0), axis=1).mean())
     del Ztr
-    P = dict(np.load(a.probe))
-    PR = dict(np.load(a.rotprobe))
+    use_probes = bool(a.probe)
+    P = dict(np.load(a.probe)) if use_probes else None
+    PR = dict(np.load(a.rotprobe)) if use_probes and a.rotprobe else None
     Zr = Z(R)
     Zt = {g: Z(R + FS * g) for g in GAPS}
     S = dict(R=R, rec=D["rec"][R], zscale=zscale)
@@ -173,7 +193,8 @@ def main():
         assert np.allclose(S[f"tw|g{g}|pix"], pix_tw["tw"][:, j], atol=2e-3)       # same as v4_eval tw
     del tgt
     print(f"pixel metrics done ({time.time() - t0:.0f}s)", flush=True)
-    feats_small = dino_feats_model("facebook/dinov2-small", dev)
+    feats_small = (dino_feats_model("facebook/dinov2-small", dev) if a.encoder == "dinov2"
+                   else lewm_feats_model(a.encoder.split(":", 1)[1], dev))
     chk = feats_small(last[:64])
     rel = np.linalg.norm(chk - Zr[:64], axis=1) / np.linalg.norm(Zr[:64], axis=1)
     print(f"re-encode check: median rel diff {np.median(rel):.4f} (bf16)", flush=True)
@@ -212,11 +233,15 @@ def main():
             for k in REGIONS:
                 S[f"{m}|g{g}|dec_{k}"] = region_mean(dist, region_pm[g][k])
             S[f"{m}|g{g}|feat"] = (np.linalg.norm(Fm[:, j] - Zt[g], axis=1) / zscale).astype(np.float32)
-            S[f"{m}|g{g}|up"] = ang(probe_up(P, Fm[:, j]), up_gt[g]).astype(np.float32)
-            S[f"{m}|g{g}|rot"] = np.linalg.norm(rot_predict(PR, g, Zr, Fm[:, j]) - rot_gt[g], axis=1).astype(np.float32)
-        S[f"oracle|g{g}|up"] = ang(probe_up(P, Zt[g]), up_gt[g]).astype(np.float32)
-        S[f"oracle|g{g}|rot"] = np.linalg.norm(rot_predict(PR, g, Zr, Zt[g]) - rot_gt[g], axis=1).astype(np.float32)
-        S[f"zero|g{g}|rot"] = np.linalg.norm(rot_gt[g], axis=1).astype(np.float32)
+            if P is not None:
+                S[f"{m}|g{g}|up"] = ang(probe_up(P, Fm[:, j]), up_gt[g]).astype(np.float32)
+            if PR is not None:
+                S[f"{m}|g{g}|rot"] = np.linalg.norm(rot_predict(PR, g, Zr, Fm[:, j]) - rot_gt[g], axis=1).astype(np.float32)
+        if P is not None:
+            S[f"oracle|g{g}|up"] = ang(probe_up(P, Zt[g]), up_gt[g]).astype(np.float32)
+        if PR is not None:
+            S[f"oracle|g{g}|rot"] = np.linalg.norm(rot_predict(PR, g, Zr, Zt[g]) - rot_gt[g], axis=1).astype(np.float32)
+            S[f"zero|g{g}|rot"] = np.linalg.norm(rot_gt[g], axis=1).astype(np.float32)
         print(f"scored gap {g} ({time.time() - t0:.0f}s)", flush=True)
     S["dec_scale"] = float(np.mean(dec_scale))
     if a.base:
