@@ -256,6 +256,7 @@ class DepthWarper:
         v = (torch.arange(render, device=dev, dtype=torch.float64) + 0.5) * 224 / render - 0.5
         ty, tx = torch.meshgrid(v, v, indexing="ij")
         self.tgt_ok = (1 / torch.sqrt(1 + ((tx - C224) / F224) ** 2 + ((ty - C224) / F224) ** 2) >= math.cos(MAX_ANGLE)).reshape(-1)
+        self.tray = torch.stack([(tx - C224) / F224, (ty - C224) / F224, torch.ones_like(tx)], -1).reshape(-1, 3)  # unit-z
 
     def depth(self, imgs_u8, batch=32):
         """[n,224,224,3] uint8 -> metric depth [n,224*sub,224*sub] (torch float32, on dev) and [n,224,224] float16."""
@@ -303,6 +304,169 @@ class DepthWarper:
         cv = F.avg_pool2d(cov, k)
         out = w + (1 - cv) * last_u8.permute(0, 3, 1, 2).float()
         return (out + 0.5).clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1), cv[:, 0]
+
+    def warp_fish(self, last_u8, dep518, Rts, tts, fish_u8, prm, full_size, max_angle):
+        """DepthWarp v2: same depth + forward splat as warp() (gives the target depth of every covered 448 cell, z-buffer
+        nearest), then BACKWARD sampling like TimeWarp: target cell ray x target depth -> source camera -> Fisheye624
+        projection (that frame's online calib) -> bilinear in the 512 fisheye of frame r. Covered = splat hit & target
+        inside the lens limit & source point inside the lens limit. Box to 224 and fill exactly like TimeWarp-fill.
+        fish_u8 [B,512,512,3] uint8, prm [B,15] (full-res calib), max_angle [B]. Returns out uint8, cov [B,224,224]."""
+        torch = self.torch
+        F = torch.nn.functional
+        B, S, Rr = len(last_u8), 224 * self.sub, self.render
+        d = F.interpolate(dep518[:, None], size=(S, S), mode="bilinear", align_corners=False)[:, 0].reshape(B, -1).double()
+        P = self.ray[None] * d[..., None]
+        Pt = torch.einsum("bij,bnj->bni", Rts.double(), P) + tts.double()[:, None]
+        Zt = Pt[..., 2]
+        u = F224 * Pt[..., 0] / Zt.clamp_min(1e-6) + C224
+        v = F224 * Pt[..., 1] / Zt.clamp_min(1e-6) + C224
+        ju = torch.floor((u + 0.5) * Rr / 224).long(); jv = torch.floor((v + 0.5) * Rr / 224).long()
+        ok = self.src_ok[None] & (d > 0) & (Zt > 0.05) & (ju >= 0) & (ju < Rr) & (jv >= 0) & (jv < Rr)
+        bi = torch.arange(B, device=self.dev)[:, None].expand_as(ju)
+        idx = (bi * Rr * Rr + jv * Rr + ju)[ok]
+        zmin = torch.full((B * Rr * Rr,), float("inf"), device=self.dev, dtype=torch.float64).scatter_reduce(
+            0, idx, Zt[ok], "amin").reshape(B, Rr * Rr)
+        hit = torch.isfinite(zmin) & self.tgt_ok[None]
+        Ptc = self.tray[None] * torch.where(hit, zmin, torch.ones_like(zmin))[..., None]   # target camera [B,M,3]
+        Ps = torch.einsum("bji,bnj->bni", Rts.double(), Ptc - tts.double()[:, None])       # source = Rts^T (Pt - tts)
+        uv, okp = fisheye624_project_t(Ps, prm.double())
+        src_in = Ps[..., 2] / Ps.norm(dim=-1) >= torch.cos(max_angle.double())[:, None]
+        covered = hit & okp & src_in
+        s = fish_u8.shape[1] / full_size
+        uv = (uv + 0.5) * s - 0.5
+        Hf = fish_u8.shape[1]
+        grid = ((uv + 0.5) / Hf * 2 - 1).float().reshape(B, Rr, Rr, 2)
+        img = F.grid_sample(fish_u8.permute(0, 3, 1, 2).float(), grid, mode="bilinear", padding_mode="zeros",
+                            align_corners=False)
+        cov = covered.float().reshape(B, 1, Rr, Rr)
+        k = Rr // 224
+        w = F.avg_pool2d(img * cov, k)
+        cv = F.avg_pool2d(cov, k)
+        out = w + (1 - cv) * last_u8.permute(0, 3, 1, 2).float()
+        return (out + 0.5).clamp(0, 255).to(torch.uint8).permute(0, 2, 3, 1), cv[:, 0]
+
+
+def fisheye624_project_t(P, params):
+    """torch port of timewarp.fisheye624_project. P [B,M,3], params [B,15] -> uv [B,M,2], ok [B,M]."""
+    import torch
+    f, cx, cy = params[:, 0:1], params[:, 1:2], params[:, 2:3]
+    k = params[:, 3:9]
+    p0, p1 = params[:, 9:10], params[:, 10:11]
+    s = params[:, 11:15]
+    z = P[..., 2]
+    ok = z > 1e-9
+    zs = torch.where(ok, z, torch.ones_like(z))
+    a, b = P[..., 0] / zs, P[..., 1] / zs
+    r = torch.sqrt(a * a + b * b)
+    th = torch.atan(r)
+    th2 = th * th
+    poly = torch.ones_like(th); thp = torch.ones_like(th)
+    for i in range(6):
+        thp = thp * th2
+        poly = poly + k[:, i:i + 1] * thp
+    thd = th * poly
+    big = r > 1e-12
+    scale = torch.where(big, thd / torch.where(big, r, torch.ones_like(r)), torch.ones_like(r))
+    x, y = a * scale, b * scale
+    rr = x * x + y * y
+    t = 2 * (x * p0 + y * p1)
+    xd = x * (t + 1) + rr * p0
+    yd = y * (t + 1) + rr * p1
+    xd = xd + s[:, 0:1] * rr + s[:, 1:2] * rr * rr
+    yd = yd + s[:, 2:3] * rr + s[:, 3:4] * rr * rr
+    return torch.stack([f * xd + cx, f * yd + cy], -1), ok
+
+
+def run_depthwarp_fish(a):
+    """DepthWarp v2 (fisheye colour) + the identity-warp control (repeat_id = last frame through the same pipeline
+    with zero motion = fisheye -> pinhole resampling only). -> <out_dir>/dw_<rec>.npz (R, dw_fill, cov, rid)."""
+    import torch
+    from fisheye import FisheyeRecording
+    from timewarp import Warper, fisheye624_project
+    dev = "cuda"
+    D = load_data(a.lance_dir)
+    R = val_anchors(D)
+    if a.smoke:
+        R = R[:a.smoke]
+    G = len(GAPS)
+    W = DepthWarper(dev)
+    info = dict(version="v2: colour sampled from the 512 fisheye (bilinear, like TimeWarp); depth + splat as v1",
+                depth_model=DEPTH_MODEL, depth_input="224 stored frame -> bicubic 518x518, ImageNet norm (as v1)",
+                depth_assumed="z-depth (metres)", sub_points=W.sub, render=W.render, gpu=torch.cuda.get_device_name(0))
+    os.makedirs(a.out_dir, exist_ok=True)
+    TW = Warper(fov=110)
+    checks = dict(proj_max_px=0.0, id_vs_tw_mean=[], id_vs_tw_max=[], id_vs_stored_mean=[], cov_agree_v1=[])
+    t0 = time.time(); tw_ms = []
+    for rec in sorted(set(D["rec"][R].tolist())):
+        Rr = R[D["rec"][R] == rec]
+        n = len(Rr)
+        f = FisheyeRecording(f"{a.fisheye_dir}/{rec}.npz")
+        full = int(f.d["full_size"])
+        v1 = np.load(f"{a.v1_dir}/dw_{rec}.npz") if a.v1_dir else None
+        if v1 is not None:
+            assert (v1["R"] == Rr).all()
+        dwf = np.zeros((n, G, 224, 224, 3), np.uint8); cov = np.zeros((n, G, 224, 224), np.uint8)
+        rid = np.zeros((n, 224, 224, 3), np.uint8)
+        for b in range(0, n, 16):
+            rr = Rr[b:b + 16]
+            st = D["step"][rr].astype(int)
+            for r_, s_ in zip(rr, st):
+                assert abs(f.ts[s_] / 1e9 - f.ts[0] / 1e9 - D["t"][r_]) < 1e-3, "fisheye/lance timestamps differ"
+            img = frames(D, rr)
+            fish = torch.as_tensor(np.stack([f.image(s_) for s_ in st])).to(dev)
+            prm = torch.as_tensor(f.d["proj_params"][st].astype(np.float64), device=dev)
+            mxa = torch.as_tensor(f.d["max_solid_angle"][st].astype(np.float64), device=dev)
+            if b == 0:   # torch projection == numpy projection
+                Pq = torch.randn(1, 500, 3, device=dev, dtype=torch.float64); Pq[..., 2] = Pq[..., 2].abs() + 0.3
+                uvt, _ = fisheye624_project_t(Pq, prm[:1])
+                uvn, _ = fisheye624_project(Pq[0].cpu().numpy(), f.d["proj_params"][st[0]].astype(np.float64))
+                checks["proj_max_px"] = max(checks["proj_max_px"], float(np.abs(uvt[0].cpu().numpy() - uvn).max()))
+            last = torch.as_tensor(img).to(dev)
+            dep = W.depth(img)
+            B = len(rr)
+            I = torch.eye(3, device=dev, dtype=torch.float64).expand(B, 3, 3); z0 = torch.zeros(B, 3, device=dev)
+            o, _ = W.warp_fish(last, dep, I, z0, fish, prm, full, mxa)
+            rid[b:b + B] = o.cpu().numpy()
+            for j, g in enumerate(GAPS):
+                t = rr + FS * g
+                Rs, Rt_ = D["Rwc"][rr], D["Rwc"][t]
+                Rts = np.swapaxes(Rt_, -1, -2) @ Rs
+                tts = np.einsum("nji,nj->ni", Rt_, D["twc"][rr] - D["twc"][t])
+                torch.cuda.synchronize(); tw0 = time.time()
+                o, c = W.warp_fish(last, dep, torch.as_tensor(Rts, device=dev), torch.as_tensor(tts, device=dev),
+                                   fish, prm, full, mxa)
+                torch.cuda.synchronize(); tw_ms.append(1000 * (time.time() - tw0) / B)
+                dwf[b:b + B, j] = o.cpu().numpy()
+                cov[b:b + B, j] = (c * 255 + 0.5).clamp(0, 255).to(torch.uint8).cpu().numpy()
+            if b == 0:   # identity control vs TimeWarp with R = I (same fisheye sampling), and vs the stored frame
+                for i in range(min(4, B)):
+                    s_ = st[i]
+                    twi = TW(fish[i].cpu().numpy(), f.d["proj_params"][s_], full, np.eye(3),
+                             valid_radius=f.d["valid_radius"][s_], max_angle=float(f.d["max_solid_angle"][s_]), fill=img[i])
+                    dd = np.abs(rid[b + i].astype(float) - twi.astype(float))
+                    checks["id_vs_tw_mean"].append(float(dd.mean())); checks["id_vs_tw_max"].append(float(dd.max()))
+                    checks["id_vs_stored_mean"].append(float(np.abs(rid[b + i].astype(float) - img[i].astype(float)).mean()))
+        if v1 is not None:
+            checks["cov_agree_v1"].append(float(((cov >= 128) == (v1["cov"] >= 128)).mean()))
+        np.savez(f"{a.out_dir}/dw_{rec}.tmp.npz", R=Rr, dw_fill=dwf, cov=cov, rid=rid)
+        os.replace(f"{a.out_dir}/dw_{rec}.tmp.npz", f"{a.out_dir}/dw_{rec}.npz")
+        print(f"{rec}: {n} windows, mean cov g8 {cov[:, 3].mean() / 255:.3f} ({time.time() - t0:.0f}s)", flush=True)
+    info["warp_ms_per_image"] = float(np.median(tw_ms))
+    info["proj_torch_vs_numpy_max_px"] = checks["proj_max_px"]
+    info["identity_vs_timewarp_identity_mean_abs"] = float(np.mean(checks["id_vs_tw_mean"]))
+    info["identity_vs_timewarp_identity_max_abs"] = float(np.max(checks["id_vs_tw_max"]))
+    info["identity_vs_stored_frame_mean_abs"] = float(np.mean(checks["id_vs_stored_mean"]))
+    if checks["cov_agree_v1"]:
+        info["cov_agreement_with_v1"] = float(np.mean(checks["cov_agree_v1"]))
+    if a.v1_dir and os.path.exists(f"{a.v1_dir}/depthwarp_info.json"):
+        info["depth_fps"] = json.load(open(f"{a.v1_dir}/depthwarp_info.json"))["depth_fps"]
+    info["total_s"] = time.time() - t0
+    info["windows"] = len(R)
+    print(json.dumps(info), flush=True)
+    assert info["proj_torch_vs_numpy_max_px"] < 1e-6
+    assert info["identity_vs_timewarp_identity_mean_abs"] < 0.5
+    json.dump(info, open(f"{a.out_dir}/depthwarp_info.json", "w"), indent=1)
+    print("DEPTHWARP FISH OK")
 
 
 def run_depthwarp(a):
@@ -427,10 +591,13 @@ def main():
     p.add_argument("feat_dir"); p.add_argument("lance_dir"); p.add_argument("out")
     p = sp.add_parser("depthwarp")
     p.add_argument("lance_dir"); p.add_argument("out_dir"); p.add_argument("--smoke", type=int, default=0)
+    p = sp.add_parser("depthwarp_fish")
+    p.add_argument("lance_dir"); p.add_argument("fisheye_dir"); p.add_argument("out_dir")
+    p.add_argument("--v1-dir", default=""); p.add_argument("--smoke", type=int, default=0)
     p = sp.add_parser("fig")
     p.add_argument("lance_dir"); p.add_argument("geom"); p.add_argument("out"); p.add_argument("--dw-dir", default="")
     a = ap.parse_args()
-    {"geom": run_geom, "rotprobe": run_rotprobe, "depthwarp": run_depthwarp, "fig": run_fig}[a.cmd](a)
+    {"geom": run_geom, "rotprobe": run_rotprobe, "depthwarp": run_depthwarp, "depthwarp_fish": run_depthwarp_fish, "fig": run_fig}[a.cmd](a)
 
 
 if __name__ == "__main__":

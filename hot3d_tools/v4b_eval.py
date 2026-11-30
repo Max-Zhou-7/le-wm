@@ -84,13 +84,27 @@ def pix_region(img, tgt, mask):
         return np.where(c > 0, (e * mask).sum((1, 2)) / np.maximum(c, 1) / 255, np.nan).astype(np.float32)
 
 
+def load_rid(dw_dir, R, D):
+    recs = sorted(set(D["rec"][R].tolist()))
+    parts = [np.load(f"{dw_dir}/dw_{r}.npz") for r in recs]
+    if "rid" not in parts[0].files:
+        return None
+    Rc = np.concatenate([p["R"] for p in parts])
+    pos = {r: i for i, r in enumerate(Rc)}
+    return np.concatenate([p["rid"] for p in parts])[np.array([pos[r] for r in R])]
+
+
 def main():
     ap = argparse.ArgumentParser()
     for k in ("lance_dir", "tw_dir", "dw_dir", "geom", "rotprobe", "out"):
         ap.add_argument(k)
     ap.add_argument("--probe", required=True)
     ap.add_argument("--decoder", required=True)
-    ap.add_argument("--models", nargs="+", required=True)
+    ap.add_argument("--models", nargs="*", default=[])
+    ap.add_argument("--base", default="", help="warps-only rerun: copy every key not recomputed (forecasts) from this "
+                    "samples file; with --models omitted only the warp methods are scored")
+    ap.add_argument("--region-dw", default="", help="DepthWarp dir whose coverage defines the newly-visible / covered "
+                    "regions (default: dw_dir). v2 keeps the v1 regions so forecast region scores stay valid")
     ap.add_argument("--feat-dir", default="/scratch/zhou.zilu/hot3d/emb/dinov2s_v4")
     ap.add_argument("--smoke", type=int, default=0)
     a = ap.parse_args()
@@ -129,9 +143,18 @@ def main():
     tgt = np.stack([frames(D, R + FS * g) for g in GAPS], 1)                 # [n,G,224,224,3]
     tw, twf, pix_tw = load_tw(a.tw_dir, R, D)
     dw, cov, _ = load_dw(a.dw_dir, R, D)
+    if a.region_dw and os.path.abspath(a.region_dw) != os.path.abspath(a.dw_dir):
+        cov_own = cov
+        _, cov, _ = load_dw(a.region_dw, R, D)
+        print(f"regions from {a.region_dw}; agreement with own coverage "
+              f"{((cov_own >= 128) == (cov >= 128)).mean():.4f}", flush=True)
+        del cov_own
+    rid = load_rid(a.dw_dir, R, D)
     print(f"images loaded ({time.time() - t0:.0f}s)", flush=True)
     corner = corner_mask()
     imgs = {"repeat": None, "tw": tw, "tw_fill": twf, "dw": dw}
+    if rid is not None:   # identity-warp control: the last frame through the DepthWarp pipeline with zero motion
+        imgs["repeat_id"] = np.broadcast_to(rid[:, None], (len(rid), len(GAPS)) + rid.shape[1:])
     region_px, region_pm = {}, {}
     for j, g in enumerate(GAPS):
         valid = ~corner[None]
@@ -156,9 +179,14 @@ def main():
     print(f"re-encode check: median rel diff {np.median(rel):.4f} (bf16)", flush=True)
     assert np.median(rel) < 0.05
     feat = {"repeat": np.repeat(Zr[:, None], G, 1)}
-    for m in ("tw", "tw_fill", "dw"):
-        feat[m] = feats_small(imgs[m].reshape(-1, 224, 224, 3)).reshape(n, G, -1)
-    del tw, twf, dw, imgs, last
+    for m in imgs:
+        if m == "repeat":
+            continue
+        if m == "repeat_id":
+            feat[m] = np.repeat(feats_small(rid)[:, None], G, 1)
+        else:
+            feat[m] = feats_small(imgs[m].reshape(-1, 224, 224, 3)).reshape(n, G, -1)
+    del tw, twf, dw, imgs, last, rid
     print(f"warp features done ({time.time() - t0:.0f}s)", flush=True)
     hist = np.stack([Z(R - 2 * FS), Z(R - FS), Zr], 1)
     acts = raw_actions2(D, R)
@@ -191,6 +219,20 @@ def main():
         S[f"zero|g{g}|rot"] = np.linalg.norm(rot_gt[g], axis=1).astype(np.float32)
         print(f"scored gap {g} ({time.time() - t0:.0f}s)", flush=True)
     S["dec_scale"] = float(np.mean(dec_scale))
+    if a.base:
+        B0 = np.load(a.base)
+        pos = {r: i for i, r in enumerate(B0["R"])}
+        ix = np.array([pos[r] for r in S["R"]])
+        nb = len(B0["R"])
+        sub = lambda x: x[ix] if (x.ndim >= 1 and len(x) == nb) else x
+        for g in GAPS:   # same scoring as the base run
+            assert np.allclose(sub(B0[f"repeat|g{g}|dec"]), S[f"repeat|g{g}|dec"], atol=1e-2)
+            for k in REGIONS:
+                assert np.allclose(sub(B0[f"repeat|g{g}|dec_{k}"]), S[f"repeat|g{g}|dec_{k}"], atol=1e-2, equal_nan=True)
+        kept = [k for k in B0.files if k not in S]
+        for k in kept:
+            S[k] = sub(B0[k])
+        print(f"copied {len(kept)} keys from {a.base} (forecasts not rerun)", flush=True)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     np.savez_compressed(a.out, **S)
     print(f"SAVED {a.out}: {n} windows, {len(feat)} methods ({time.time() - t0:.0f}s)")
