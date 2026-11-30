@@ -403,8 +403,10 @@ def run_depthwarp_fish(a):
         f = FisheyeRecording(f"{a.fisheye_dir}/{rec}.npz")
         full = int(f.d["full_size"])
         v1 = np.load(f"{a.v1_dir}/dw_{rec}.npz") if a.v1_dir else None
+        v1cov = None
         if v1 is not None:
-            assert (v1["R"] == Rr).all()
+            pos1 = {r: i for i, r in enumerate(v1["R"])}
+            v1cov = v1["cov"][np.array([pos1[r] for r in Rr])]
         dwf = np.zeros((n, G, 224, 224, 3), np.uint8); cov = np.zeros((n, G, 224, 224), np.uint8)
         rid = np.zeros((n, 224, 224, 3), np.uint8)
         for b in range(0, n, 16):
@@ -447,7 +449,7 @@ def run_depthwarp_fish(a):
                     checks["id_vs_tw_mean"].append(float(dd.mean())); checks["id_vs_tw_max"].append(float(dd.max()))
                     checks["id_vs_stored_mean"].append(float(np.abs(rid[b + i].astype(float) - img[i].astype(float)).mean()))
         if v1 is not None:
-            checks["cov_agree_v1"].append(float(((cov >= 128) == (v1["cov"] >= 128)).mean()))
+            checks["cov_agree_v1"].append(float(((cov >= 128) == (v1cov >= 128)).mean()))
         np.savez(f"{a.out_dir}/dw_{rec}.tmp.npz", R=Rr, dw_fill=dwf, cov=cov, rid=rid)
         os.replace(f"{a.out_dir}/dw_{rec}.tmp.npz", f"{a.out_dir}/dw_{rec}.npz")
         print(f"{rec}: {n} windows, mean cov g8 {cov[:, 3].mean() / 255:.3f} ({time.time() - t0:.0f}s)", flush=True)
