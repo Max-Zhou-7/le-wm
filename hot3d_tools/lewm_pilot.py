@@ -13,6 +13,10 @@
       Summary tables (md + json) and figures: paired differences vs repeat-last WITHIN each pipeline
       (LeWM: its own encoder + decoder; DINOv2: DINOv2-small features + the 11p DINOv2 decoder), recording bootstrap
       (B 1000, seed 0). LeWM's own feature error = its training objective (favours its forecasts; flagged).
+  seeds <out_dir> --samples seed=samples.npz ... --dino samples_val_v2.npz [--split val]
+      LeWM head over several seeds (each its own encoder + decoder): paired per-window differences of the forecast vs
+      repeat-last, TimeWarp-fill and DepthWarp-fill inside each seed's pipeline; pooled = per-window mean over seeds,
+      then the recording bootstrap; also per-seed means and the SD over seeds. Fast/slow flags from the DINOv2 samples.
 """
 import argparse
 import json
@@ -348,6 +352,118 @@ def figures(a, J, rows):
     print("figures in", a.fig_dir)
 
 
+# ---------------------------------------------------------------- seeds
+def run_seeds(a):
+    from boot import Boot
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    os.makedirs(a.out_dir, exist_ok=True)
+    D = np.load(a.dino)
+    seeds = {}
+    for spec in a.samples:
+        n, p = spec.split("=", 1)
+        S = np.load(p)
+        assert (S["R"] == D["R"]).all(), n
+        fk = [k[:-len("|g1|dec")] for k in S.files if k.startswith("fc_") and k.endswith("|g1|dec")]
+        assert len(fk) == 1, fk
+        seeds[n] = (S, fk[0])
+    bt = Boot(D["rec"]); rid = bt.rid(D["rec"])
+    fast = {g: D[f"fast|g{g}"].astype(bool) for g in GAPS}
+    REFS = [("repeat", "repeat-last"), ("tw_fill", "TimeWarp-fill"), ("dw", "DepthWarp-fill")]
+    METS = [("dec", "all", "decoded whole frame"), ("dec_uncov", "all", "newly visible area"),
+            ("dec_hand", "all", "hand area"), ("dec_bg", "all", "background"),
+            ("dec", "slow", "slow turns (whole frame)"), ("dec", "fast", "fast turns (whole frame)")]
+    who = "val P0001" if a.split == "val" else "TEST P0003 + P0010"
+
+    def diff(S, fk, ref, met, sub, g):
+        d = S[f"{fk}|g{g}|{met}"].astype(np.float64) - S[f"{ref}|g{g}|{met}"].astype(np.float64)
+        if sub == "slow":
+            d = np.where(~fast[g], d, np.nan)
+        elif sub == "fast":
+            d = np.where(fast[g], d, np.nan)
+        return d
+
+    J = {"seeds": list(seeds), "split": a.split, "diff": {}}
+    hdr = "| | " + " | ".join(f"{m} ms" for m in MS) + " |"
+    sep = "|---" * (len(MS) + 1) + "|"
+    f2 = lambda r: f"{r['mean']:+.2f} [{r['lo']:+.2f}, {r['hi']:+.2f}]"
+    for met, sub, title in METS:
+        for ref, rname in REFS:
+            key = f"{met}|{sub}|{ref}"
+            rr = {"pooled": {}, "per_seed": {n: {} for n in seeds}, "sd": {}}
+            for g in GAPS:
+                ds = np.stack([diff(S, fk, ref, met, sub, g) for S, fk in seeds.values()])
+                rr["pooled"][g] = bt.stat(ds.mean(0), rid)
+                for n, d in zip(seeds, ds):
+                    rr["per_seed"][n][g] = float(np.nanmean(d))
+                rr["sd"][g] = float(np.std([rr["per_seed"][n][g] for n in seeds], ddof=1)) if len(seeds) > 1 else float("nan")
+            J["diff"][key] = rr
+    L = [f"# LeWM head, {len(seeds)} seeds ({who})", "",
+         f"Seeds: {', '.join(seeds)}. Windows {len(D['R'])}, recordings {len(set(D['rec'].tolist()))}. Every number: paired "
+         "per-window difference forecast − reference INSIDE each seed's own pipeline (its encoder, its decoder; the warps "
+         "re-encoded and decoded with the same seed's models). Pooled = per-window mean over seeds, mean [95% recording-"
+         "bootstrap CI]. < 0 = LeWM head better. Decoded images scored with DINOv2-base (CLS + 2x2), as in v4b.", ""]
+    k = "dec_uncov|all|dw"
+    L += ["## KEY: LeWM head − DepthWarp-fill, newly visible area", "", hdr, sep,
+          "| pooled | " + " | ".join(f2(J["diff"][k]["pooled"][g]) for g in GAPS) + " |"]
+    for n in seeds:
+        L.append(f"| {n} | " + " | ".join(f"{J['diff'][k]['per_seed'][n][g]:+.2f}" for g in GAPS) + " |")
+    L += ["| SD over seeds | " + " | ".join(f"{J['diff'][k]['sd'][g]:.2f}" for g in GAPS) + " |", ""]
+    for met, sub, title in METS:
+        L += [f"## {title}", "", hdr, sep]
+        for ref, rname in REFS:
+            rr = J["diff"][f"{met}|{sub}|{ref}"]
+            L.append(f"| vs {rname} (pooled) | " + " | ".join(f2(rr["pooled"][g]) for g in GAPS) + " |")
+            L.append(f"| vs {rname}: seeds | " + " | ".join(
+                "/".join(f"{rr['per_seed'][n][g]:+.1f}" for n in seeds) + f" (SD {rr['sd'][g]:.2f})" for g in GAPS) + " |")
+        L.append("")
+    # own feature space (training objective)
+    L += ["## Feature error in each seed's OWN space (LeWM's TRAINING OBJECTIVE: favours its forecasts), pooled over seeds",
+          "", hdr, sep]
+    J["feat"] = {}
+    for lab, m in [("repeat-last", None), ("TimeWarp-fill", "tw_fill"), ("DepthWarp-fill", "dw"), ("LeWM head", "fc")]:
+        rr = {}
+        for g in GAPS:
+            v = np.stack([S[f"{(fk if m == 'fc' else (m or 'repeat'))}|g{g}|feat"].astype(np.float64)
+                          for S, fk in seeds.values()]).mean(0)
+            rr[g] = bt.stat(v, rid)
+        J["feat"][lab] = rr
+        L.append(f"| {lab} | " + " | ".join(f"{rr[g]['mean']:.3f} [{rr[g]['lo']:.3f}, {rr[g]['hi']:.3f}]" for g in GAPS) + " |")
+    L.append("")
+    tag = a.split
+    open(f"{a.out_dir}/lewm_seeds_{tag}.md", "w").write("\n".join(L))
+    json.dump(J, open(f"{a.out_dir}/lewm_seeds_{tag}.json", "w"), indent=1, default=float)
+    # figure
+    panels = [("dec|all|repeat", "whole frame vs repeat-last"), ("dec|all|tw_fill", "whole frame vs TimeWarp-fill"),
+              ("dec|all|dw", "whole frame vs DepthWarp-fill"), ("dec_uncov|all|dw", "KEY: newly visible vs DepthWarp-fill"),
+              ("dec_hand|all|dw", "hand area vs DepthWarp-fill"), ("dec_bg|all|dw", "background vs DepthWarp-fill"),
+              ("dec|slow|dw", "slow turns vs DepthWarp-fill"), ("dec|fast|dw", "fast turns vs DepthWarp-fill")]
+    fig, ax = plt.subplots(2, 4, figsize=(19, 8.5), sharex=True)
+    x = range(len(GAPS))
+    for A, (key, title) in zip(ax.flat, panels):
+        rr = J["diff"][key]
+        for n in seeds:
+            A.plot(x, [rr["per_seed"][n][g] for g in GAPS], "-", lw=0.8, alpha=0.6, label=f"seed {n}")
+        A.plot(x, [rr["pooled"][g]["mean"] for g in GAPS], "k-o", ms=4, lw=2, label="pooled")
+        A.fill_between(x, [rr["pooled"][g]["lo"] for g in GAPS], [rr["pooled"][g]["hi"] for g in GAPS], color="k", alpha=0.15)
+        A.axhline(0, color="r", lw=0.8)
+        A.set_title(title, fontsize=10)
+        A.set_xticks(list(x), [str(m) for m in MS])
+        A.grid(alpha=0.3)
+    for A in ax[1]:
+        A.set_xlabel("gap (ms)")
+    ax.flat[0].legend(fontsize=7)
+    fig.suptitle(f"LeWM head, {len(seeds)} seeds ({who}): forecast − reference on the decoded metric, inside each seed's "
+                 "pipeline (< 0 = LeWM better); pooled mean with 95% recording-bootstrap CI")
+    fig.tight_layout()
+    fd = a.fig_dir or a.out_dir
+    os.makedirs(fd, exist_ok=True)
+    fig.savefig(f"{fd}/lewm_seeds_{tag}.png", dpi=90)
+    print("\n".join(L))
+    print("SEEDS REPORT OK")
+
+
 def main():
     ap = argparse.ArgumentParser()
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -359,10 +475,13 @@ def main():
     r = sp.add_parser("report")
     r.add_argument("out_dir"); r.add_argument("--lewm", nargs="+", required=True); r.add_argument("--dino", required=True)
     r.add_argument("--bench", default=""); r.add_argument("--probe", default=""); r.add_argument("--fig-dir", default="")
+    q = sp.add_parser("seeds")
+    q.add_argument("out_dir"); q.add_argument("--samples", nargs="+", required=True); q.add_argument("--dino", required=True)
+    q.add_argument("--split", default="val", choices=["val", "test"]); q.add_argument("--fig-dir", default="")
     a = ap.parse_args()
     if a.cmd == "report" and not a.fig_dir:
         a.fig_dir = a.out_dir
-    {"bench": run_bench, "probe": run_probe, "report": run_report}[a.cmd](a)
+    {"bench": run_bench, "probe": run_probe, "report": run_report, "seeds": run_seeds}[a.cmd](a)
 
 
 if __name__ == "__main__":
