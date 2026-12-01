@@ -368,13 +368,22 @@ def run_seeds(a):
         fk = [k[:-len("|g1|dec")] for k in S.files if k.startswith("fc_") and k.endswith("|g1|dec")]
         assert len(fk) == 1, fk
         seeds[n] = (S, fk[0])
-    bt = Boot(D["rec"]); rid = bt.rid(D["rec"])
-    fast = {g: D[f"fast|g{g}"].astype(bool) for g in GAPS}
+    # POST HOC (2026-12-01): --person P keeps only that person's windows (same tables, bootstrap over that person's recordings)
+    rec_all = D["rec"].astype(str)
+    m = np.char.startswith(rec_all, a.person + "_") if a.person else np.ones(len(rec_all), bool)
+    assert m.any(), a.person
+    seeds = {n: ({k: S[k][m] for k in S.files if len(np.shape(S[k])) and np.shape(S[k])[0] == len(m)}, fk)
+             for n, (S, fk) in seeds.items()}
+    bt = Boot(rec_all[m]); rid = bt.rid(rec_all[m])
+    fast = {g: D[f"fast|g{g}"].astype(bool)[m] for g in GAPS}
+    nwin, nrec = int(m.sum()), len(set(rec_all[m].tolist()))
     REFS = [("repeat", "repeat-last"), ("tw_fill", "TimeWarp-fill"), ("dw", "DepthWarp-fill")]
     METS = [("dec", "all", "decoded whole frame"), ("dec_uncov", "all", "newly visible area"),
             ("dec_hand", "all", "hand area"), ("dec_bg", "all", "background"),
             ("dec", "slow", "slow turns (whole frame)"), ("dec", "fast", "fast turns (whole frame)")]
     who = "val P0001" if a.split == "val" else "TEST P0003 + P0010"
+    if a.person:
+        who = f"POST HOC, {a.split} {a.person} only"
 
     def diff(S, fk, ref, met, sub, g):
         d = S[f"{fk}|g{g}|{met}"].astype(np.float64) - S[f"{ref}|g{g}|{met}"].astype(np.float64)
@@ -400,7 +409,7 @@ def run_seeds(a):
                 rr["sd"][g] = float(np.std([rr["per_seed"][n][g] for n in seeds], ddof=1)) if len(seeds) > 1 else float("nan")
             J["diff"][key] = rr
     L = [f"# LeWM head, {len(seeds)} seeds ({who})", "",
-         f"Seeds: {', '.join(seeds)}. Windows {len(D['R'])}, recordings {len(set(D['rec'].tolist()))}. Every number: paired "
+         f"Seeds: {', '.join(seeds)}. Windows {nwin}, recordings {nrec}. Every number: paired "
          "per-window difference forecast − reference INSIDE each seed's own pipeline (its encoder, its decoder; the warps "
          "re-encoded and decoded with the same seed's models). Pooled = per-window mean over seeds, mean [95% recording-"
          "bootstrap CI]. < 0 = LeWM head better. Decoded images scored with DINOv2-base (CLS + 2x2), as in v4b.", ""]
@@ -431,7 +440,7 @@ def run_seeds(a):
         J["feat"][lab] = rr
         L.append(f"| {lab} | " + " | ".join(f"{rr[g]['mean']:.3f} [{rr[g]['lo']:.3f}, {rr[g]['hi']:.3f}]" for g in GAPS) + " |")
     L.append("")
-    tag = a.split
+    tag = a.split + (f"_{a.person}" if a.person else "")
     open(f"{a.out_dir}/lewm_seeds_{tag}.md", "w").write("\n".join(L))
     json.dump(J, open(f"{a.out_dir}/lewm_seeds_{tag}.json", "w"), indent=1, default=float)
     # figure
@@ -478,6 +487,7 @@ def main():
     q = sp.add_parser("seeds")
     q.add_argument("out_dir"); q.add_argument("--samples", nargs="+", required=True); q.add_argument("--dino", required=True)
     q.add_argument("--split", default="val", choices=["val", "test"]); q.add_argument("--fig-dir", default="")
+    q.add_argument("--person", default="", help="POST HOC: only this person's windows (e.g. P0003)")
     a = ap.parse_args()
     if a.cmd == "report" and not a.fig_dir:
         a.fig_dir = a.out_dir
