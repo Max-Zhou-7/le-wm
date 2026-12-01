@@ -44,12 +44,12 @@ def main():
     same = key[1:] == key[:-1]
     dt = np.diff(C["t_sec"].reshape(-1).astype(np.float64))
     ok = same & (dt > 0) & (dt <= 0.05)
-    act = C["action"].astype(np.float64)[:-1]
-    hv = C["action_valid"][:-1, 0] > 0.5
+    act = C["action"].astype(np.float64).reshape(len(rec), -1)[:-1]
+    hv = C["action_valid"].reshape(len(rec), -1)[:-1, 0] > 0.5
     hrot = np.linalg.norm(act[:, 3:6], axis=1) / np.where(ok, dt, 1)
     hmov = np.linalg.norm(act[:, 0:3], axis=1) / np.where(ok, dt, 1)
-    W = C["hand_wrist"].astype(np.float64)[:, :, :3] * 100      # [N, 2, 3] cm, world
-    V = C["hand_valid"].astype(bool)
+    W = C["hand_wrist"].astype(np.float64).reshape(len(rec), 2, 7)[:, :, :3] * 100      # [N, 2, 3] cm, world
+    V = C["hand_valid"].reshape(len(rec), 2).astype(bool)
     wsp = np.linalg.norm(W[1:] - W[:-1], axis=2) / np.where(ok, dt, 1)[:, None]   # [N-1, 2]
     wok = ok[:, None] & V[1:] & V[:-1]
     pp = per[:-1]
