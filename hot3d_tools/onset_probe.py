@@ -170,10 +170,11 @@ def run_obj(X, obj, valid, per, P, O):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("lance_dir"); ap.add_argument("emb_root"); ap.add_argument("out_dir"); ap.add_argument("--fig-dir", default="")
+    ap.add_argument("--v2", action="store_true", help="follow-up: + LeWM forecast at t+0.5 s and the 0.5 s change features")
     a = ap.parse_args()
     os.makedirs(a.out_dir, exist_ok=True)
     D = load(a.lance_dir, ["recording", "episode_idx", "t_sec", "obj_pose", "obj_valid", "action", "action_valid",
-                           "gaze_ypd", "gaze_valid"])
+                           "gaze_ypd", "gaze_valid"] + (["action2"] if a.v2 else []))
     rec = D["recording"]; per_all = np.array([r.split("_")[0] for r in rec])
     assert set(per_all) == set(PEOPLE), set(per_all)
     N = len(rec); n_train = int((D["table"] == 0).sum())
@@ -195,9 +196,10 @@ def main():
         s0, s1 = e[0], e[-1]
         bad = np.r_[np.diff(t[e]) > 0.05, False]           # bad[i]: step i -> i+1 > 50 ms
         cb = np.r_[0, np.cumsum(bad)]
-        for r in range(s0 + AHEAD, s1 - AHEAD + 1, FS):
+        back = 2 * AHEAD if a.v2 else AHEAD          # v2: also the features 0.5 s ago (their motion reaches r - 30)
+        for r in range(s0 + back, s1 - AHEAD + 1, FS):
             i = r - s0
-            if cb[i + AHEAD] - cb[i - AHEAD] > 0:
+            if cb[i + AHEAD] - cb[i - back] > 0:
                 continue
             fut = ON[r + 1:r + AHEAD + 1]
             frames.append(r); hit = fut.any()
@@ -205,27 +207,66 @@ def main():
             yobj.append(int(np.argwhere(fut)[0, 1]) if hit else -1)
     R = np.array(frames); y = np.array(y); yobj = np.array(yobj)
     per = per_all[R]
-    # motion features
-    M = []
-    for k in range(5):
-        rows = R[:, None] - FS * (k + 1) + np.arange(FS)[None]          # raw rows of the 100 ms step ending at r - 3k
-        A = act[rows]; V = av[rows]                                      # [n, 3, 15], [n, 3, 3]
-        dt = t[rows[:, -1] + 1] - t[rows[:, 0]]
-        hv = V[:, :, 0].all(1); lv = V[:, :, 1].all(1); rv = V[:, :, 2].all(1)
-        S = A.sum(1)
-        M += [np.where(hv, np.linalg.norm(S[:, 0:3], axis=1) / dt, 0), np.where(hv, np.linalg.norm(S[:, 3:6], axis=1) / dt, 0),
-              np.where(lv, np.linalg.norm(S[:, 6:9], axis=1) / dt, 0), np.where(rv, np.linalg.norm(S[:, 9:12], axis=1) / dt, 0),
-              hv.astype(float), lv.astype(float), rv.astype(float)]
-    for k in range(6):
-        rr = R - FS * k
-        M += [np.where(gv[rr], gz[rr, j], 0) for j in range(3)] + [gv[rr].astype(float)]
-    MOT = np.stack(M, 1).astype(np.float32)
+    def motion(R):
+        M = []
+        for k in range(5):
+            rows = R[:, None] - FS * (k + 1) + np.arange(FS)[None]          # raw rows of the 100 ms step ending at r - 3k
+            A = act[rows]; V = av[rows]                                      # [n, 3, 15], [n, 3, 3]
+            dt = t[rows[:, -1] + 1] - t[rows[:, 0]]
+            hv = V[:, :, 0].all(1); lv = V[:, :, 1].all(1); rv = V[:, :, 2].all(1)
+            S = A.sum(1)
+            M += [np.where(hv, np.linalg.norm(S[:, 0:3], axis=1) / dt, 0), np.where(hv, np.linalg.norm(S[:, 3:6], axis=1) / dt, 0),
+                  np.where(lv, np.linalg.norm(S[:, 6:9], axis=1) / dt, 0), np.where(rv, np.linalg.norm(S[:, 9:12], axis=1) / dt, 0),
+                  hv.astype(float), lv.astype(float), rv.astype(float)]
+        for k in range(6):
+            rr = R - FS * k
+            M += [np.where(gv[rr], gz[rr, j], 0) for j in range(3)] + [gv[rr].astype(float)]
+        return np.stack(M, 1).astype(np.float32)
+    cat = lambda *xs: np.concatenate(xs, 1)
+    MOT = motion(R)
     feats = {"motion": MOT}
-    Z = emb_map(f"{a.emb_root}/dinov2s_v4", N, D["table"], D["table_row"], n_train)[R]
-    feats["dino"] = Z; feats["motion+dino"] = np.concatenate([MOT, Z], 1)
-    for s in SEEDS:
-        Z = emb_map(f"{a.emb_root}/v4b11_lewm_head_s{s}", N, D["table"], D["table_row"], n_train)[R]
-        feats[f"lewm_s{s}"] = Z; feats[f"motion+lewm_s{s}"] = np.concatenate([MOT, Z], 1)
+    Zd = emb_map(f"{a.emb_root}/dinov2s_v4", N, D["table"], D["table_row"], n_train)
+    feats["dino"] = Zd[R]; feats["motion+dino"] = cat(MOT, Zd[R])
+    if a.v2:
+        B = R - AHEAD                                                        # the frame 0.5 s ago
+        MOTb = motion(B)
+        feats["motion+d"] = cat(MOT, MOT - MOTb)
+        feats["dino+d"] = cat(Zd[R], Zd[R] - Zd[B])
+        feats["motion+dino+d"] = cat(MOT, MOT - MOTb, Zd[R], Zd[R] - Zd[B])
+    del Zd
+    for s_ in SEEDS:
+        Zf = emb_map(f"{a.emb_root}/v4b11_lewm_head_s{s_}", N, D["table"], D["table_row"], n_train)
+        Z = Zf[R]
+        feats[f"lewm_s{s_}"] = Z; feats[f"motion+lewm_s{s_}"] = cat(MOT, Z)
+        if a.v2:
+            feats[f"lewm+d_s{s_}"] = cat(Z, Z - Zf[B])
+            feats[f"motion+lewm+d_s{s_}"] = cat(MOT, MOT - MOTb, Z, Z - Zf[B])
+            # forecast at t + 0.5 s = 5 steps at 10 fps; history z(r-6), z(r-3), z(r); true actions (head variant mask)
+            from v4_eval import V4Forecaster
+            from actions_v2 import DIM as ADIM
+            fc = V4Forecaster(f"{os.environ['STABLEWM_HOME']}/checkpoints/v4b11_lewm_head_s{s_}_ep40", dev)
+            steps = np.arange(-2, 5)
+            rows = R[:, None, None] + FS * steps[None, :, None] + np.arange(FS)[None, None, :]
+            acts = D["action2"][rows].reshape(len(R), len(steps), FS * ADIM)
+            hist = np.stack([Zf[R - 2 * FS], Zf[R - FS], Z], 1)
+            F = []
+            with torch.no_grad():
+                for b0 in range(0, len(R), 2048):
+                    z = torch.from_numpy(np.asarray(hist[b0:b0 + 2048], np.float32)).to(dev)
+                    ac = torch.from_numpy(np.asarray(acts[b0:b0 + 2048], np.float32))
+                    n_, S_, A_ = ac.shape
+                    ac = fc.tf(ac.reshape(n_ * S_ * FS, ADIM)).reshape(n_, S_, A_).to(dev)
+                    ae = fc.model.action_encoder(ac)
+                    for k in range(5):
+                        pz = fc.model.predict(z[:, -3:], ae[:, k:k + 3])[:, -1:]
+                        z = torch.cat([z, pz], 1)
+                    F.append(z[:, -1].float().cpu().numpy())
+            F = np.concatenate(F)
+            feats[f"fc_s{s_}"] = F
+            feats[f"lewm+fc_s{s_}"] = cat(Z, F)
+            feats[f"motion+lewm+fc_s{s_}"] = cat(MOT, Z, F)
+            del fc
+        del Zf
     keep = np.all([np.isfinite(F).all(1) for F in feats.values()], 0)
     print(f"frames {len(R)}, with all features {keep.sum()}; positives {y[keep].sum()} ({y[keep].mean():.4f})", flush=True)
     R, y, yobj, per = R[keep], y[keep], yobj[keep], per[keep]
@@ -251,15 +292,24 @@ def main():
                                 n_pos=int((per[m] == P).sum()))
             print(name, P, {k: round(v, 3) if isinstance(v, float) else v for k, v in res[name][P].items()}, flush=True)
     J = dict(stats=stats, res=res, n_frames=int(len(R)), pos_rate=float(y.mean()), n_obj_classes=int(len(set(yobj[y].tolist()))))
-    json.dump(J, open(f"{a.out_dir}/onset_probe.json", "w"), indent=1)
-    report(J, a.out_dir, a.fig_dir or a.out_dir)
+    tag = "onset_probe2" if a.v2 else "onset_probe"
+    json.dump(J, open(f"{a.out_dir}/{tag}.json", "w"), indent=1)
+    report(J, a.out_dir, a.fig_dir or a.out_dir, tag)
 
 
-def report(J, out, fig_dir):
+def report(J, out, fig_dir, tag="onset_probe"):
     res, stats = J["res"], J["stats"]
     groups = [("motion only", ["motion"]), ("DINOv2", ["dino"]), ("motion + DINOv2", ["motion+dino"]),
               ("LeWM head (3 seeds)", [f"lewm_s{s}" for s in SEEDS]),
               ("motion + LeWM head (3 seeds)", [f"motion+lewm_s{s}" for s in SEEDS])]
+    if "fc_s3072" in res:
+        groups += [("motion, + 0.5 s change", ["motion+d"]), ("DINOv2, + 0.5 s change", ["dino+d"]),
+                   ("motion + DINOv2, + 0.5 s change", ["motion+dino+d"]),
+                   ("LeWM head, + 0.5 s change", [f"lewm+d_s{s}" for s in SEEDS]),
+                   ("motion + LeWM head, + 0.5 s change", [f"motion+lewm+d_s{s}" for s in SEEDS]),
+                   ("LeWM head forecast t+0.5 s only", [f"fc_s{s}" for s in SEEDS]),
+                   ("LeWM head current + forecast", [f"lewm+fc_s{s}" for s in SEEDS]),
+                   ("motion + LeWM head current + forecast", [f"motion+lewm+fc_s{s}" for s in SEEDS])]
 
     def agg(keys, f):
         v = np.array([[f(res[k][P]) for P in PEOPLE] for k in keys])     # [seeds, folds]
@@ -270,7 +320,10 @@ def report(J, out, fig_dir):
          "Logistic regression on the current-frame feature; lambda by an inner person hold-out. Spread = SD over the 7 folds "
          "(LeWM: over 7 folds x 3 seeds; seed SD = SD of the 3 seed means).", "",
          f"Frames (10 fps) {J['n_frames']}, onset-in-0.5 s rate {J['pos_rate']:.3f}; {J['n_obj_classes']} different objects "
-         "among positives.", "", "## Event rate per person", "",
+         "among positives.", ""] + (["Follow-up (v2): frames need 1 s of history (50 ms rule on [r-30, r+15]), so every row here, the "
+         "first 5 included, is recomputed on this frame set. '+ 0.5 s change' = [F(r), F(r) - F(r-15)]. Forecast = LeWM head rollout "
+         "5 steps (t + 0.5 s) from z(r-6), z(r-3), z(r) with the true actions (head variant: head motion only).", ""]
+         if tag == "onset_probe2" else []) + ["## Event rate per person", "",
          "| person | frames | positive rate | onsets | onsets / min | objects |", "|---|---|---|---|---|---|"]
     for P in PEOPLE:
         s = stats[P]
@@ -289,12 +342,12 @@ def report(J, out, fig_dir):
           "| features | " + " | ".join(PEOPLE) + " |", "|---" * 8 + "|"]
     for k in res:
         L.append(f"| {k} | " + " | ".join(f"{res[k][P]['auc']:.3f} / {res[k][P]['obj_acc']:.2f}" for P in PEOPLE) + " |")
-    open(f"{out}/onset_probe.md", "w").write("\n".join(L) + "\n")
+    open(f"{out}/{tag}.md", "w").write("\n".join(L) + "\n")
     print("\n".join(L))
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    fig, ax = plt.subplots(1, 2, figsize=(13, 4.6))
+    fig, ax = plt.subplots(1, 2, figsize=(13 if len(rows) <= 5 else 20, 4.6 if len(rows) <= 5 else 6))
     rng = np.random.default_rng(0)
     for j, (lab, A_, Ob, cu, cf) in enumerate(rows):
         for Axx, V in ((ax[0], A_), (ax[1], Ob)):
@@ -310,7 +363,7 @@ def report(J, out, fig_dir):
                  f"event rate {J['pos_rate']:.3f}", fontsize=10)
     fig.tight_layout()
     os.makedirs(fig_dir, exist_ok=True)
-    fig.savefig(f"{fig_dir}/onset_probe.png", dpi=90)
+    fig.savefig(f"{fig_dir}/{tag}.png", dpi=90)
     print("ONSET OK")
 
 
