@@ -52,7 +52,7 @@ def main():
     x = np.arange(len(GAPS))
     fig, ax = plt.subplots(1, 2, figsize=(5.5, 2.05))
     J = {}
-    for axx, rows, dx in ((ax[0], A, 0.07), (ax[1], B, 0.07)):
+    for axx, rows, dx in ((ax[0], A, 0.12), (ax[1], B, 0.08)):
         for i, (lab, R, c, m) in enumerate(rows):
             mu = np.array([r["mean"] for r in R]); lo = np.array([r["lo"] for r in R]); hi = np.array([r["hi"] for r in R])
             off = (i - (len(rows) - 1) / 2) * dx
@@ -63,6 +63,7 @@ def main():
         axx.set_xticks(x, [f"{g / 10:g}" for g in GAPS]); axx.set_xlabel("gap (s)")
     ax[0].set_ylabel("LeWM − method (decoded)"); ax[1].set_ylabel("LeWM − DepthWarp-fill")
     ax[0].set_title("(a) Test (P0003+P0010), 3 seeds", fontsize=8.5); ax[1].set_title("(b) Newly visible area: val vs. test", fontsize=8.5)
+    ax[0].set_ylim(-11, 4.5)
     ax[0].legend(fontsize=6, ncol=2, frameon=False, loc="lower left", columnspacing=0.8, handlelength=1.6)
     ax[1].legend(fontsize=6.5, frameon=False, loc="upper left")
     fig.tight_layout(pad=0.3, w_pad=1.0)
